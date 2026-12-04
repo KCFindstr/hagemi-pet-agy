@@ -193,3 +193,34 @@ test('lines fill in and do not repeat back to back', () => {
   assert.notEqual(first.text, second.text);
   assert.equal(pickLine('en', 'no_such_moment'), null);
 });
+
+test('hitPolygon builds a silhouette clip-path from the alpha grid', () => {
+  const context = { HAGEMI: {}, Math };
+  vm.createContext(context);
+  for (const file of ['util.js', 'rig.js']) vm.runInContext(readFileSync(join(ROOT, 'sidecars', 'pet', 'renderer', file), 'utf8'), context);
+  const { hitPolygon } = context.HAGEMI;
+
+  // Empty grid returns no clip-path.
+  assert.equal(hitPolygon({ grid: new Uint8Array(100), w: 10, h: 10, step: 4 }, 100), '');
+
+  // Centered opaque block inside a larger stage.
+  const w = 100, h = 160, step = 4, grid = new Uint8Array(w * h);
+  for (let gy = 20; gy < 140; gy++) for (let gx = 30; gx < 70; gx++) grid[gy * w + gx] = 255;
+  const clip = hitPolygon({ grid, w, h, step }, 150);
+  assert.match(clip, /^polygon\((?:\d+\.\d+% \d+\.\d+%(?:, )?)+\)$/);
+  const coords = [...clip.matchAll(/(\d+\.\d+)% (\d+\.\d+)%/g)].map(m => [Number(m[1]), Number(m[2])]);
+  assert.ok(coords.length >= 6);
+  // Every vertex stays within [0, 100] and excludes the far transparent corners.
+  for (const [x, y] of coords) {
+    assert.ok(x >= 0 && x <= 100 && y >= 0 && y <= 100);
+    assert.ok(x > 30 && x < 70, `expected trimmed horizontal bounds, got ${x}%`);
+    assert.ok(y > 5 && y < 95, `expected trimmed vertical bounds, got ${y}%`);
+  }
+
+  // Edge-docked offset clamps cleanly to stage bounds.
+  const edge = hitPolygon({ grid, w, h, step }, 500);
+  assert.match(edge, /^polygon\(/);
+  for (const [, x, y] of edge.matchAll(/(\d+\.\d+)% (\d+\.\d+)%/g)) {
+    assert.ok(Number(x) >= 0 && Number(x) <= 100 && Number(y) >= 0 && Number(y) <= 100);
+  }
+});

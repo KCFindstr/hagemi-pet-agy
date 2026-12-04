@@ -3,6 +3,64 @@
 // Coordinates are pose pixels; every pose stands on the same floor, aligned on her eyes.
 HAGEMI.STAGE = { w: 700, h: 640, cx: 350 };
 
+// Builds a CSS polygon() silhouette around opaque pixels in stage percentages.
+// Using clip-path on the hit layer lets the browser handle click-through natively,
+// even when the pet floats over an iframe that swallows parent pointermove events.
+HAGEMI.hitPolygon = function hitPolygon(alpha, offsetX, stageW = HAGEMI.STAGE.w, stageH = HAGEMI.STAGE.h) {
+  if (!alpha || !alpha.w || !alpha.h) return '';
+  const { clamp } = HAGEMI.util;
+  const { grid, w, h, step } = alpha;
+  const pad = 5, bands = 24;
+  const rowLeft = new Int32Array(h).fill(-1), rowRight = new Int32Array(h).fill(-1);
+  let top = -1, bottom = -1;
+  for (let gy = 0; gy < h; gy++) {
+    const base = gy * w;
+    for (let gx = 0; gx < w; gx++) {
+      if (grid[base + gx] <= 40) continue;
+      if (rowLeft[gy] < 0) rowLeft[gy] = gx;
+      rowRight[gy] = gx;
+    }
+    if (rowLeft[gy] >= 0) {
+      if (top < 0) top = gy;
+      bottom = gy;
+    }
+  }
+  if (top < 0) return '';
+  const span = bottom - top + 1, count = Math.min(bands, span);
+  const leftPts = [], rightPts = [];
+  const pct = (v, max) => `${(clamp(v, 0, max) / max * 100).toFixed(1)}%`;
+  for (let b = 0; b < count; b++) {
+    const r0 = top + Math.floor(b * span / count);
+    const r1 = top + Math.floor((b + 1) * span / count) - 1;
+    let minL = w, maxR = -1;
+    for (let gy = r0; gy <= r1; gy++) {
+      if (rowLeft[gy] < 0) continue;
+      if (rowLeft[gy] < minL) minL = rowLeft[gy];
+      if (rowRight[gy] > maxR) maxR = rowRight[gy];
+    }
+    if (maxR < 0) continue;
+    const xL = offsetX + minL * step - pad;
+    const xR = offsetX + (maxR + 1) * step + pad;
+    const yMid = ((r0 + r1 + 1) / 2) * step;
+    if (b === 0) {
+      const yTop = top * step - pad;
+      rightPts.push(`${pct(xR, stageW)} ${pct(yTop, stageH)}`);
+      leftPts.push(`${pct(xL, stageW)} ${pct(yTop, stageH)}`);
+    }
+    if (b > 0 && b < count - 1) {
+      rightPts.push(`${pct(xR, stageW)} ${pct(yMid, stageH)}`);
+      leftPts.push(`${pct(xL, stageW)} ${pct(yMid, stageH)}`);
+    }
+    if (b === count - 1) {
+      const yBot = (bottom + 1) * step + pad;
+      rightPts.push(`${pct(xR, stageW)} ${pct(yBot, stageH)}`);
+      leftPts.push(`${pct(xL, stageW)} ${pct(yBot, stageH)}`);
+    }
+  }
+  if (!rightPts.length) return '';
+  return `polygon(${rightPts.concat(leftPts.reverse()).join(', ')})`;
+};
+
 HAGEMI.createRig = function createRig(canvas, onLost) {
   const { clamp, smooth, gauss } = HAGEMI.util;
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: 'low-power' });
@@ -226,7 +284,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     const L = landmarksFor(info, width, height);
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
-    return { name, width, height, offsetX, alpha, rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
+    return { name, width, height, offsetX, alpha, hitClip: HAGEMI.hitPolygon(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
   }
 
   // Everything else about her is measured from the eyes.
