@@ -120,6 +120,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
       if (!pose || wantedPose !== name || current === pose) return;
       previous = current;
       current = pose;
+      hit.style.clipPath = pose.hitClip || '';
+      hit.style.pointerEvents = pose.hitClip ? 'auto' : 'none';
       fade = previous ? 0 : 1;
       fadeStart = performance.now();
       if (previous) animator.play('pop');
@@ -469,15 +471,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
   }
 
-  // Click-through: the hit box only catches the pointer over painted pixels.
-  function updateHitTest(event) {
-    if (dragging) return;
-    const originX = x - (STAGE.w / 2) * scale, originY = y - (STAGE.h / 2) * scale;
-    const artX = (event.clientX - originX) / scale, artY = (event.clientY - originY) / scale;
-    const over = rig.opaqueAt(current, artX, artY);
-    const value = over ? 'auto' : 'none';
-    if (hit.style.pointerEvents !== value) hit.style.pointerEvents = value;
-  }
+  // Click-through is driven by hit.style.clipPath (set per pose from the alpha silhouette),
+  // so the browser hit-tests her natively even when floating over sidebar iframes.
 
   let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0;
   listen(hit, 'pointerdown', event => {
@@ -558,7 +553,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
     pointerX = event.clientX;
     pointerY = event.clientY;
     lastPointerAt = performance.now();
-    updateHitTest(event);
   }, { passive: true, capture: true });
   // Only the time of the keystroke is ever used; the key itself is never read.
   listen(window, 'keydown', () => { lastKeyAt = performance.now(); }, { passive: true, capture: true });
