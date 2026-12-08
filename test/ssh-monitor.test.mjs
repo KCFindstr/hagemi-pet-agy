@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -193,4 +194,205 @@ test('remote-collector.cjs tails transcripts, reads title/model, and emits turn 
   assert.equal(endEvent?.event.userText, 'run deploy');
   assert.equal(endEvent?.event.agentText, 'Deploy succeeded!');
   assert.equal(endEvent?.event.toolCount, 1);
+});
+
+test('remote-collector.cjs prunes deleted running conversations immediately (no zombie agents)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hagemi-zombie-'));
+  const appDir = join(root, 'antigravity');
+  const convId = 'conv-deleted';
+  const convDir = join(appDir, 'brain', convId);
+  const logDir = join(convDir, '.system_generated', 'logs');
+  mkdirSync(logDir, { recursive: true });
+  const transcript = join(logDir, 'transcript.jsonl');
+  writeFileSync(transcript, `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\ncancel me\n</USER_REQUEST>', created_at: new Date().toISOString() })}\n`);
+
+  const child = spawn(process.execPath, ['-'], {
+    env: { ...process.env, ANTIGRAVITY_GEMINI_DIR: root, ANTIGRAVITY_APP_DATA_DIR: 'antigravity' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.write(collectorSource());
+  child.stdin.end();
+
+  let sawRunning = false;
+  let sawZeroAfterDelete = false;
+  let buf = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`timed out (sawRunning=${sawRunning}, sawZeroAfterDelete=${sawZeroAfterDelete})`)); }, 12000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      buf += chunk;
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.t === 'facts') {
+          if (!sawRunning && msg.facts.running === 1) {
+            sawRunning = true;
+            rmSync(convDir, { recursive: true, force: true });
+          } else if (sawRunning && msg.facts.running === 0) {
+            sawZeroAfterDelete = true;
+            clearTimeout(timer);
+            child.kill();
+            resolve();
+          }
+        }
+      }
+    });
+    child.on('error', err => { clearTimeout(timer); reject(err); });
+  });
+
+  assert.equal(sawRunning, true);
+  assert.equal(sawZeroAfterDelete, true);
+});
+
+test('remote-collector.cjs handles in-place RUNNING -> DONE line rewrites without missing turn_end', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hagemi-rewrite-'));
+  const appDir = join(root, 'antigravity');
+  const convId = 'conv-rewrite';
+  const logDir = join(appDir, 'brain', convId, '.system_generated', 'logs');
+  mkdirSync(logDir, { recursive: true });
+  const transcript = join(logDir, 'transcript.jsonl');
+  const userLine = JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\ncheck\n</USER_REQUEST>', created_at: new Date().toISOString() });
+  const runningReply = JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'RUNNING', content: '', tool_calls: [], created_at: new Date().toISOString() });
+  const doneReply = JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'All finished and verified!', tool_calls: [], created_at: new Date().toISOString() });
+  writeFileSync(transcript, `${userLine}\n${runningReply}\n`);
+
+  const child = spawn(process.execPath, ['-'], {
+    env: { ...process.env, ANTIGRAVITY_GEMINI_DIR: root, ANTIGRAVITY_APP_DATA_DIR: 'antigravity' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.write(collectorSource());
+  child.stdin.end();
+
+  let sawRunning = false;
+  let endEvent = null;
+  let sawIdle = false;
+  let buf = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`timed out (sawRunning=${sawRunning}, endEvent=${!!endEvent}, sawIdle=${sawIdle})`)); }, 12000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      buf += chunk;
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.t === 'event' && msg.event.type === 'turn_end') endEvent = msg.event;
+        if (msg.t === 'facts') {
+          if (!sawRunning && msg.facts.running === 1) {
+            sawRunning = true;
+            // Overwrite in place, growing the last line (same path, larger size).
+            writeFileSync(transcript, `${userLine}\n${doneReply}\n`);
+          } else if (sawRunning && msg.facts.running === 0) {
+            sawIdle = true;
+            clearTimeout(timer);
+            child.kill();
+            resolve();
+          }
+        }
+      }
+    });
+    child.on('error', err => { clearTimeout(timer); reject(err); });
+  });
+
+  assert.equal(sawRunning, true);
+  assert.equal(sawIdle, true);
+  assert.equal(endEvent?.agentText, 'All finished and verified!');
+});
+
+test('remote-collector.cjs prefers remote language server daemon for authoritative running/subagent state', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hagemi-ls-'));
+  const appDir = join(root, 'antigravity');
+  const daemonDir = join(appDir, 'daemon');
+  mkdirSync(daemonDir, { recursive: true });
+
+  const csrf = 'secret-test-csrf';
+  let phase = 1;
+  const server = createServer((req, res) => {
+    if (req.headers['x-codeium-csrf-token'] !== csrf) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const trajectorySummaries = phase === 1
+      ? {
+          root1: {
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            stepCount: 5,
+            lastModifiedTime: nowIso,
+            annotations: { title: 'Remote LS Root' },
+            waitingSteps: [{}],
+          },
+          sub1: {
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            stepCount: 2,
+            lastModifiedTime: nowIso,
+            trajectoryMetadata: { parentConversationId: 'root1' },
+          },
+        }
+      : {
+          root1: {
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            stepCount: 6,
+            lastModifiedTime: nowIso,
+            annotations: { title: 'Remote LS Root' },
+            latestExecutorTerminationReason: 'EXECUTOR_TERMINATION_REASON_USER_CANCELED',
+          },
+        };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ trajectorySummaries }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  writeFileSync(join(daemonDir, 'ls_test.json'), JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: csrf }));
+
+  const child = spawn(process.execPath, ['-'], {
+    env: { ...process.env, ANTIGRAVITY_GEMINI_DIR: root, ANTIGRAVITY_APP_DATA_DIR: 'antigravity' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.write(collectorSource());
+  child.stdin.end();
+
+  let sawPhase1 = false;
+  let sawPhase2 = false;
+  let endEvent = null;
+  let buf = '';
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { child.kill(); reject(new Error(`timed out (phase1=${sawPhase1}, phase2=${sawPhase2})`)); }, 12000);
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', chunk => {
+        buf += chunk;
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          if (msg.t === 'event' && msg.event.type === 'turn_end') endEvent = msg.event;
+          if (msg.t === 'facts') {
+            if (!sawPhase1 && msg.facts.running === 1 && msg.facts.subagents === 1 && msg.facts.waiting === true) {
+              assert.equal(msg.facts.title, 'Remote LS Root');
+              sawPhase1 = true;
+              phase = 2;
+            } else if (sawPhase1 && msg.facts.running === 0 && msg.facts.subagents === 0 && msg.facts.waiting === false) {
+              sawPhase2 = true;
+              clearTimeout(timer);
+              child.kill();
+              resolve();
+            }
+          }
+        }
+      });
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+    });
+  } finally {
+    server.close();
+  }
+
+  assert.equal(sawPhase1, true);
+  assert.equal(sawPhase2, true);
+  assert.equal(endEvent?.termination, 'USER_CANCELED');
 });
