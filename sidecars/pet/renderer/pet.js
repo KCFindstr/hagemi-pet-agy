@@ -387,6 +387,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
     persona.value = ai.personaExtra || '';
     persona.addEventListener('change', () => patch({ ai: { personaExtra: persona.value } }));
     field(ui.ai_personaExtra || 'Extra persona notes', persona);
+    const sshInput = document.createElement('input');
+    sshInput.type = 'text';
+    sshInput.placeholder = 'host1, host2';
+    sshInput.value = Array.isArray(s.sshHosts) ? s.sshHosts.join(', ') : '';
+    sshInput.addEventListener('change', () => patch({ sshHosts: sshInput.value.split(/[\s,;]+/).map(v => v.trim()).filter(Boolean) }));
+    field(ui.sshHosts || 'SSH remote hosts (comma-separated)', sshInput);
     if (usage) {
       section(ui.section_usage || 'Usage today');
       make('div', 'panel-note', panel).textContent = (ui.usage || '{calls} AI comments, about {tokens} tokens').replace('{calls}', usage.calls).replace('{tokens}', usage.tokens);

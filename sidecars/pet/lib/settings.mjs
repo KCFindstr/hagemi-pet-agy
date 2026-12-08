@@ -1,6 +1,7 @@
 // User settings: validated on the way in, so a hand-edited or stale file can never break her.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { sanitizeHosts } from './ssh-monitor.mjs';
 
 export const DEFAULTS = Object.freeze({
   language: 'auto',
@@ -14,6 +15,7 @@ export const DEFAULTS = Object.freeze({
   muted: false,
   chattiness: 'normal',
   position: null,
+  sshHosts: Object.freeze([]),
   quota: Object.freeze({ lowAt: 0.25, criticalAt: 0.1, resetSoonMin: 20 }),
   ai: Object.freeze({
     enabled: true,
@@ -52,7 +54,7 @@ function changedFrom(defaults, value) {
   const out = {};
   for (const [key, current] of Object.entries(value)) {
     const fallback = defaults[key];
-    if (current && typeof current === 'object' && fallback && typeof fallback === 'object') {
+    if (current && typeof current === 'object' && !Array.isArray(current) && fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
       const nested = changedFrom(fallback, current);
       if (Object.keys(nested).length) out[key] = nested;
     } else if (JSON.stringify(current) !== JSON.stringify(fallback)) out[key] = current;
@@ -76,6 +78,7 @@ export function sanitize(input = {}, base = DEFAULTS) {
     chattiness: oneOf(input.chattiness, ['quiet', 'normal', 'chatty'], base.chattiness),
     position: position === null ? null : position && Number.isFinite(position.x) && Number.isFinite(position.y)
       ? { x: number(position.x, 0, 1, 0.8), y: number(position.y, 0, 1, 0.8), ...(position.dock === 'left' || position.dock === 'right' ? { dock: position.dock } : {}) } : base.position,
+    sshHosts: input.sshHosts === undefined ? [...(base.sshHosts || [])] : sanitizeHosts(input.sshHosts),
     quota: {
       lowAt: number(quota.lowAt, 0.01, 0.9, base.quota.lowAt),
       criticalAt: number(quota.criticalAt, 0.005, 0.5, base.quota.criticalAt),

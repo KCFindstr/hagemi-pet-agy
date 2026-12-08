@@ -13,6 +13,7 @@ import { Monitor } from './lib/monitor.mjs';
 import { formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
 import { readArt } from './lib/renderer-source.mjs';
 import { SettingsStore } from './lib/settings.mjs';
+import { mergeFacts, SshMonitorPool } from './lib/ssh-monitor.mjs';
 import { Updater, UPDATE_INTERVAL_MS } from './lib/updater.mjs';
 
 const MINUTE = 60000;
@@ -32,6 +33,7 @@ const ls = new LanguageServer();
 const models = new ModelResolver(ls);
 
 let appLanguage = 'en';
+let localFacts = { running: 0, subagents: 0, category: null, idleMs: 0, connected: false };
 let facts = { running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, connected: false };
 let quota = { level: null, mood: 'ok', buckets: [], resetInMs: null };
 let allBuckets = [];
@@ -75,6 +77,10 @@ function hudRows() {
   rows.push({ label: strings.hud_agents, value: facts.subagents ? fill(strings.hud_subagents, facts) : facts.running ? fill(strings.hud_running, facts) : strings.hud_idle });
   const usage = budget.usage;
   if (settings.value.ai.enabled) rows.push({ label: strings.hud_comments, value: `${usage.calls}/${settings.value.ai.maxPerDay} · ~${usage.tokens}` });
+  if (settings.value.sshHosts?.length) {
+    const connected = sshPool.connectedHosts();
+    rows.push({ label: strings.hud_ssh || 'SSH', value: connected.length ? connected.join(', ') : `0/${settings.value.sshHosts.length}` });
+  }
   if (!facts.connected) rows.push({ label: 'Antigravity', value: strings.hud_unavailable });
   return rows;
 }
@@ -162,26 +168,40 @@ function onEvent(event) {
 }
 
 let previousRunning = 0, previousWaiting = false;
+function applyFacts() {
+  const now = Date.now();
+  const next = mergeFacts(localFacts, sshPool.factsList());
+  facts = { ...next, quietMs: lastToolAt ? now - lastToolAt : 0 };
+  if (next.waiting && !previousWaiting) moment('waiting');
+  previousWaiting = next.waiting;
+  if (next.running === 2 && previousRunning < 2) moment('busy');
+  if (next.running >= 3 && previousRunning < 3) moment('swamped', { vars: { count: next.running } });
+  previousRunning = next.running;
+  if (next.running || next.subagents) activeSince ||= now;
+  else if (next.idleMs > 10 * MINUTE) activeSince = null;
+  if (next.longestRunMs > 12 * MINUTE && !monitor.longRunWarned) { monitor.longRunWarned = true; moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) }); }
+  if (!next.running) monitor.longRunWarned = false;
+  publishFacts();
+}
+
+const sshPool = new SshMonitorPool({
+  onEvent,
+  onFacts: applyFacts,
+  onModel: (_host, id) => { applySelectedModel(id).catch(() => {}); },
+  log,
+});
+
 const monitor = new Monitor({
   ls, brainDir: join(appDataDir, 'brain'), onEvent,
   onFacts(next) {
-    const now = Date.now();
-    facts = { ...next, quietMs: lastToolAt ? now - lastToolAt : 0 };
-    if (next.waiting && !previousWaiting) moment('waiting');
-    previousWaiting = next.waiting;
-    if (next.running === 2 && previousRunning < 2) moment('busy');
-    if (next.running >= 3 && previousRunning < 3) moment('swamped', { vars: { count: next.running } });
-    previousRunning = next.running;
-    if (next.running || next.subagents) activeSince ||= now;
-    else if (next.idleMs > 10 * MINUTE) activeSince = null;
-    if (next.longestRunMs > 12 * MINUTE && !monitor.longRunWarned) { monitor.longRunWarned = true; moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) }); }
-    if (!next.running) monitor.longRunWarned = false;
-    publishFacts();
+    localFacts = next;
+    applyFacts();
   },
 });
 monitor.onError = error => {
-  if (facts.connected) log(`monitor: ${error.message}`);
-  facts = { ...facts, connected: false };
+  if (localFacts.connected) log(`monitor: ${error.message}`);
+  localFacts = { ...localFacts, connected: false };
+  applyFacts();
 };
 
 async function pollQuota() {
@@ -199,22 +219,26 @@ async function pollQuota() {
   } catch (error) { log(`quota: ${error.message}`); }
 }
 
+async function applySelectedModel(id) {
+  if (!id) return;
+  await models.refresh();
+  const label = models.labelOf(id);
+  if (!label) return;
+  const next = { id, label, family: modelFamily(label) };
+  const previous = selectedModel;
+  selectedModel = next;
+  if (previous && previous.id !== next.id) {
+    if (next.family === 'claude' || next.family === 'gpt') moment(`model_rival_${next.family}`);
+    else if (next.family === 'gemini' && previous.family !== 'gemini') moment('model_back');
+  }
+}
+
 // Which model the user has picked: she has opinions about the competition.
 async function pollModel() {
   try {
     const state = await readFile(join(appDataDir, 'antigravity_state.pbtxt'), 'utf8');
     const id = state.match(/last_selected_agent_model:\s*(\S+)/)?.[1];
-    if (!id) return;
-    await models.refresh();
-    const label = models.labelOf(id);
-    if (!label) return;
-    const next = { id, label, family: modelFamily(label) };
-    const previous = selectedModel;
-    selectedModel = next;
-    if (previous && previous.id !== next.id) {
-      if (next.family === 'claude' || next.family === 'gpt') moment(`model_rival_${next.family}`);
-      else if (next.family === 'gemini' && previous.family !== 'gemini') moment('model_back');
-    }
+    await applySelectedModel(id);
   } catch { /* The state file format is the app's own; she just goes without opinions. */ }
 }
 
@@ -262,6 +286,7 @@ function onPetMessage(message, session) {
     case 'settings': {
       const before = settings.value.language;
       settings.patch(message.patch);
+      sshPool.sync(settings.value.sshHosts);
       if (settings.value.language !== before) bridge.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
       publishFacts();
       break;
@@ -302,6 +327,7 @@ timers.push(setTimeout(checkUpdates, 15000), setInterval(checkUpdates, UPDATE_IN
 for (const timer of timers) timer.unref?.();
 pollModel().then(pollQuota);
 monitor.start();
+sshPool.sync(settings.value.sshHosts);
 bridge.start();
 log(`started, data in ${dataDir}`);
 
@@ -314,6 +340,7 @@ async function shutdown() {
   stopping = true;
   clearInterval(keepAlive);
   monitor.stop();
+  sshPool.stop();
   const force = setTimeout(() => process.exit(0), 2000);
   force.unref?.();
   await bridge.stop();

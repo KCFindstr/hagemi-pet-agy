@@ -487,6 +487,7 @@ export const UI = {
     context_snippets: "Also short excerpts",
     ai_onlyWhenFocused: "Only while the window is focused",
     ai_personaExtra: "Extra persona notes",
+    sshHosts: "SSH remote hosts (comma-separated)",
     usage: "{calls} AI comments, about {tokens} tokens",
     hud_5h: "5h fish",
     hud_weekly: "Weekly fish",
@@ -495,6 +496,7 @@ export const UI = {
     hud_subagents: "{running} + {subagents} subagents",
     hud_idle: "Napping",
     hud_comments: "AI comments",
+    hud_ssh: "SSH",
     hud_unavailable: "Not connected",
   },
   zhs: {
@@ -575,6 +577,7 @@ export const UI = {
     context_snippets: "再加上简短摘录",
     ai_onlyWhenFocused: "仅在窗口聚焦时",
     ai_personaExtra: "额外人设说明",
+    sshHosts: "SSH 远程主机（逗号分隔）",
     usage: "AI 吐槽 {calls} 次，约 {tokens} Token",
     hud_5h: "5 小时小鱼干",
     hud_weekly: "每周小鱼干",
@@ -583,6 +586,7 @@ export const UI = {
     hud_subagents: "{running} 个 + {subagents} 个分身",
     hud_idle: "打盹中",
     hud_comments: "AI 吐槽",
+    hud_ssh: "SSH",
     hud_unavailable: "未连接",
   },
 };
