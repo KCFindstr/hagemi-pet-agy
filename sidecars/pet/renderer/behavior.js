@@ -18,7 +18,8 @@ HAGEMI.STATES = {
   searching: { pose: 'searching', tailAmp: 0.18, tailFreq: 0.9, float: 0.3, sway: 0.03, lookSweep: 0.7 },
   drawing: { pose: 'drawing', tailAmp: 0.24, tailFreq: 1.2, float: 0.3, sway: 0.022 },
   delegating: { pose: 'delegating', tailAmp: 0.22, tailFreq: 1, float: 0.45 },
-  compacting: { pose: 'compact', tailAmp: 0.08, float: 0, squeeze: 0.02 },
+  // keepPose: the pose is the point, so what she says does not swap in its own face.
+  compacting: { pose: 'compact', tailAmp: 0.08, float: 0, squeeze: 0.02, keepPose: true },
   asking: { pose: 'asking', tailAmp: 0.3, tailFreq: 1.5, float: 0.3, bounce: 5, bounceRate: 2.4, earL: -0.08, earR: 0.08 },
   busy: { pose: ['busy_left', 'busy_right'], swap: 3.6, tailAmp: 0.26, tailFreq: 1.4, float: 0.15 },
   swamped: { pose: ['swamped_left', 'swamped_right'], swap: 1.5, tailAmp: 0.44, tailFreq: 2.1, wobble: 0.04, float: 0.1 },

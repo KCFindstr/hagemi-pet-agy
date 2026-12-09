@@ -240,7 +240,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     bubble.classList.add('show');
     placeBubble();
     const mood = HAGEMI.MOODS[item.mood];
-    if (mood && !sulking && !dragging && !docked) animator.override(mood, speech.hold + 600);
+    if (mood && !sulking && !dragging && !docked && !HAGEMI.STATES[animator.state]?.keepPose) animator.override(mood, speech.hold + 600);
     animator.setTalking(true);
   }
   function stepSpeech(dt, now) {
