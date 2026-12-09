@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Update checks now work behind a proxy or accelerator whose root certificate is only in the Windows certificate store, instead of always reporting that GitHub could not be reached. (Needs Node 22.19+ or 24.5+; older runtimes behave as before.)
+
 ## 0.2.1
 
 - Her settings are now in four tabs (Pet, AI, Desktop, About) instead of one long list, with a dot on About when an update is ready. It remembers the tab you left it on, and the arrow keys move between tabs.

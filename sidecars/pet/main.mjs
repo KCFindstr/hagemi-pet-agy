@@ -1,4 +1,5 @@
 // Sidecar entry point: watches Antigravity, decides how she feels, and tells the pet.
+import { trustSystemCerts } from './lib/system-ca.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -22,6 +23,7 @@ import { Updater, UPDATE_INTERVAL_MS } from './lib/updater.mjs';
 
 const MINUTE = 60000;
 const log = message => console.log(`[hagemi] ${message}`);
+if (trustSystemCerts()) log('using the system certificate store');
 
 const { geminiDir, appDataDir, dataDir, desktopRuntimeDir } = hagemiPaths();
 
