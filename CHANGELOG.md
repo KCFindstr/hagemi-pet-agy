@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Her settings are now in four tabs (Pet, AI, Desktop, About) instead of one long list, with a dot on About when an update is ready. It remembers the tab you left it on, and the arrow keys move between tabs.
 
