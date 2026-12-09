@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Her settings are now in four tabs (Pet, AI, Desktop, About) instead of one long list, with a dot on About when an update is ready. It remembers the tab you left it on, and the arrow keys move between tabs.
+
 ## 0.2.0
 
 - She can float on your desktop, over every app, in her own transparent window. Choose **Float on the desktop** from her menu or settings; a one-time download (about 110 MB) goes into her data folder, never into the plugin. The side pane shows a little card while she is out, and **Ctrl+Alt+H** (⌃⌥H on macOS) shows or hides her. Clicks pass through everywhere except on her.

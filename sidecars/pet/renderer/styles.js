@@ -71,11 +71,26 @@ HAGEMI.css = `
 .seg button[aria-pressed="true"] { background: #8b5cf6; border-color: #8b5cf6; color: #fff; font-weight: 700; }
 
 .panel {
-  position: fixed; left: 0; top: 0; width: min(292px, calc(100vw - 44px)); max-height: min(78vh, 620px); overflow: auto; padding: 10px 13px 13px; display: none;
+  position: fixed; left: 0; top: 0; width: min(306px, calc(100vw - 44px)); max-height: min(78vh, 480px); padding: 10px 13px 8px; display: none; flex-direction: column;
   background: #fffdfb; color: #2a1b3d; border: 1px solid #c4b5fd; border-radius: 13px; box-shadow: 0 12px 36px rgba(46, 24, 104, 0.34);
   font: 500 12.5px/1.35 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; pointer-events: auto;
 }
-.panel.show { display: block; }
+.panel.show { display: flex; }
+.panel-body { flex: 1 1 auto; min-height: min(250px, 50vh); overflow: auto; margin-right: -6px; padding: 0 6px 6px 0; scrollbar-width: thin; scrollbar-color: #d9cffb transparent; }
+.pane[hidden], .tab[hidden] { display: none; }
+.tabs { display: flex; gap: 3px; padding: 3px; margin: 2px 0 6px; background: #f1ebff; border-radius: 12px; flex: 0 0 auto; }
+.tab {
+  flex: 1 1 0; min-width: 0; position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 2px 3px;
+  border: 0; border-radius: 9px; background: transparent; color: #6b5b95; font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+.tab:hover { background: #e7defd; }
+.tab:focus-visible { outline: 2px solid #8b5cf6; outline-offset: 1px; }
+.tab-icon { font-size: 14px; line-height: 1.2; }
+.tab[aria-selected="true"] { background: #fff; color: #5b32c8; box-shadow: 0 1px 5px rgba(91, 50, 200, 0.2); }
+.tab[aria-selected="true"] .tab-icon { transform: translateY(-1px) scale(1.12); }
+.tab[data-news="true"]::after { content: ""; position: absolute; top: 3px; right: 20%; width: 7px; height: 7px; border-radius: 50%; background: #ff7a9c; box-shadow: 0 0 0 2px #f1ebff; animation: hagemi-pulse 1.6s ease-in-out infinite; }
+.tab[aria-selected="true"][data-news="true"]::after { box-shadow: 0 0 0 2px #fff; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; margin-bottom: 4px; }
 .panel-close { border: 0; background: none; color: inherit; font-size: 18px; line-height: 1; padding: 0 4px; cursor: pointer; border-radius: 6px; }
 .panel-close:hover { background: #ede9fe; }
@@ -179,6 +194,6 @@ HAGEMI.css = `
 @keyframes hagemi-flash { from { background: #f9a8d4; color: #fff; } to { background: #ede4ff; color: #6d28d9; } }
 @keyframes hagemi-stripes { from { background-position: 0 0; } to { background-position: 22px 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .chat.show, .menu.show, .chat-empty canvas, .typing span, .look[aria-pressed="true"], .chat-head::after, .desk-progress > span, .chat-dot[data-busy="true"] { animation: none; }
+  .chat.show, .menu.show, .chat-empty canvas, .typing span, .look[aria-pressed="true"], .chat-head::after, .desk-progress > span, .chat-dot[data-busy="true"], .tab[data-news="true"]::after, .tab-icon { animation: none; }
 }
 `;

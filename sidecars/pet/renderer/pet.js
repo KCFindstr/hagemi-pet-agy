@@ -359,7 +359,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // The labels carry their own emoji for older menus; here it moves into the icon column.
     const updateLabel = ((updateState.phase === 'available' ? ui.update_available_menu : ui.update_menu) || 'Check for updates…').replace(/^\p{Extended_Pictographic}️?\s*/u, '');
     item(updateState.phase === 'available' ? '✨' : '🐾', updateLabel, () => {
-      openPanel();
+      openPanel('about');
       // A check is cached for a minute, so a click after a recent one does not ask GitHub again.
       if (['idle', 'current', 'error'].includes(updateState.phase)) send({ type: 'update_check' });
     });
@@ -478,20 +478,61 @@ HAGEMI.boot = async function boot(send, options = {}) {
   desk?.shortcut?.().then(accelerator => { shortcutKeys = keyLabel(accelerator); renderDesktop(); }).catch(() => {});
   const fillIn = (template, vars) => String(template).replace(/\{(\w+)\}/g, (whole, key) => (vars[key] === undefined ? whole : String(vars[key])));
 
+  // The settings, in tabs of a size that fits a narrow pane. It remembers the tab it was left on.
+  let panelTab = 'pet', panelBody = null, tabButtons = {};
+  const TABS = [['pet', '🐾', 'tab_pet', 'Pet'], ['ai', '✨', 'tab_ai', 'AI'], ['desktop', '🪟', 'tab_desktop', 'Desktop'], ['about', '💜', 'tab_about', 'About']];
+  function showTab(name, focusTab) {
+    if (name === 'desktop' && !desktopState.supported) name = 'pet';
+    panelTab = name;
+    for (const [key, entry] of Object.entries(tabButtons)) {
+      const on = key === name;
+      entry.tab.setAttribute('aria-selected', String(on));
+      entry.tab.tabIndex = on ? 0 : -1;
+      entry.pane.hidden = !on;
+      if (on && focusTab) entry.tab.focus();
+    }
+    if (panelBody) panelBody.scrollTop = 0;
+  }
+  // The little dot on a tab that has news: an update is ready.
+  function markTabs() {
+    if (tabButtons.about) tabButtons.about.tab.dataset.news = String(updateState.phase === 'available');
+    if (tabButtons.desktop) tabButtons.desktop.tab.hidden = !desktopState.supported;
+  }
   function openPanel(focus) {
     panel.replaceChildren();
     const s = settings, ai = settings.ai || {};
+    if (TABS.some(([key]) => key === focus)) panelTab = focus;
     const head = make('div', 'panel-head', panel);
     make('b', '', head).textContent = ui.settings_title || 'Hagemi settings';
     const close = button('panel-close', head, '×', closePanel);
     close.setAttribute('aria-label', ui.close || 'Close');
-    deskCard = make('div', 'desk-card', panel);
-    renderDesktop();
-    updateCard = make('div', 'update-card', panel);
-    renderUpdate();
-    const section = title => { make('div', 'panel-section', panel).textContent = title; };
+    const strip = make('div', 'tabs', panel);
+    strip.setAttribute('role', 'tablist');
+    panelBody = make('div', 'panel-body', panel);
+    tabButtons = {};
+    for (const [key, icon, label, fallback] of TABS) {
+      const tab = button('tab', strip);
+      tab.setAttribute('role', 'tab');
+      make('span', 'tab-icon', tab).textContent = icon;
+      make('span', 'tab-label', tab).textContent = t(label, fallback);
+      const pane = make('div', 'pane', panelBody);
+      pane.setAttribute('role', 'tabpanel');
+      tab.addEventListener('click', () => showTab(key));
+      tabButtons[key] = { tab, pane };
+    }
+    // Arrow keys move between tabs, as in any tab bar.
+    listen(strip, 'keydown', event => {
+      const order = TABS.map(([key]) => key).filter(key => !tabButtons[key].tab.hidden);
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      showTab(order[(order.indexOf(panelTab) + step + order.length) % order.length], true);
+    });
+    // Each control goes into the tab being filled.
+    let into = tabButtons.pet.pane;
+    const section = title => { make('div', 'panel-section', into).textContent = title; };
     const field = (label, control) => {
-      const row = make('label', 'field', panel);
+      const row = make('label', 'field', into);
       make('span', '', row).textContent = label;
       row.appendChild(control);
     };
@@ -523,17 +564,18 @@ HAGEMI.boot = async function boot(send, options = {}) {
       control.addEventListener('change', () => onChange(Number(control.value)));
       return control;
     };
-    section(ui.section_pet || 'Pet');
+
+    // Pet
     field(ui.language || 'Language', select(s.language, [['auto', ui.language_auto], ['en', ui.language_en], ['zhs', ui.language_zhs]], value => patch({ language: value })));
     field(ui.size || 'Size', select(s.size, [['xs', ui.size_xs], ['s', ui.size_s], ['m', ui.size_m], ['l', ui.size_l], ['xl', ui.size_xl]], value => patch({ size: value })));
     field(ui.animation || 'Animation', select(s.animation, [['smooth', ui.animation_smooth], ['balanced', ui.animation_balanced], ['saver', ui.animation_saver]], value => patch({ animation: value })));
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
-    field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
-    field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
-    section(ui.section_ai || 'AI comments');
+
+    // AI
+    into = tabButtons.ai.pane;
     field(ui.ai_enabled || 'Use AI', check(ai.enabled, value => patch({ ai: { enabled: value } })));
     const choices = [...new Set([ai.model, ...modelChoices])].filter(Boolean).map(label => [label, label]);
     field(ui.ai_model || 'Model', select(ai.model, choices, value => patch({ ai: { model: value } })));
@@ -552,11 +594,22 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.ai_personaExtra || 'Extra persona notes', persona);
     if (usage) {
       section(ui.section_usage || 'Usage today');
-      make('div', 'panel-note', panel).textContent = (ui.usage || '{calls} AI comments, about {tokens} tokens').replace('{calls}', usage.calls).replace('{tokens}', usage.tokens);
+      make('div', 'panel-note', into).textContent = (ui.usage || '{calls} AI comments, about {tokens} tokens').replace('{calls}', usage.calls).replace('{tokens}', usage.tokens);
     }
+
+    // Desktop
+    deskCard = make('div', 'desk-card', tabButtons.desktop.pane);
+    renderDesktop();
+
+    // About: updates, then credits
+    into = tabButtons.about.pane;
+    updateCard = make('div', 'update-card', into);
+    renderUpdate();
+    field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
+    field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
     section(ui.section_licenses || 'Credits and licenses');
-    for (const key of ['license_code', 'license_art', 'license_inspired', 'license_fan']) make('div', 'panel-note', panel).textContent = ui[key] || '';
-    const links = make('div', 'panel-note', panel);
+    for (const key of ['license_code', 'license_art', 'license_inspired', 'license_fan']) make('div', 'panel-note', into).textContent = ui[key] || '';
+    const links = make('div', 'panel-note', into);
     for (const [key, href] of [['license_link_crosspet', 'https://github.com/lokicorvus/crosspet'], ['license_link_art', 'https://creativecommons.org/licenses/by-nc-sa/4.0/']]) {
       const link = make('a', 'panel-link', links);
       link.href = href;
@@ -564,6 +617,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
       link.rel = 'noopener noreferrer';
       link.textContent = ui[key] || href;
     }
+    markTabs();
+    showTab(panelTab);
     const wasOpen = panelOpen();
     panel.classList.add('show');
     if (!wasOpen) {
@@ -571,7 +626,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
       const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
       panel.style.transform = `translate3d(${clamp(left, 8, viewW() - width - 8)}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
     }
-    if (focus === 'desktop') deskCard.scrollIntoView({ block: 'nearest' });
     send({ type: 'panelOpened' });
     syncDesktop();
   }
@@ -1123,7 +1177,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'settings':
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
-        if (panelOpen()) { const scroll = panel.scrollTop; openPanel(); panel.scrollTop = scroll; }
+        if (panelOpen()) { const scroll = panelBody?.scrollTop || 0; openPanel(); if (panelBody) panelBody.scrollTop = scroll; }
         if (chatOpen()) renderChat();
         applySize();
         applyVisibility();
@@ -1135,10 +1189,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'update':
         updateState = message.update || updateState;
         renderUpdate();
+        markTabs();
         break;
       case 'desktop':
         desktopState = message.desktop || desktopState;
         renderDesktop();
+        markTabs();
+        if (panelOpen() && panelTab === 'desktop' && !desktopState.supported) showTab('pet');
         break;
       case 'chat':
         receiveChat(message.chat || {});
