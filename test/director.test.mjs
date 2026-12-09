@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
+import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
 
 const facts = extra => ({ running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, ...extra });
 const ok = { mood: 'ok' };
@@ -83,4 +83,12 @@ test('ambient nudges', () => {
 
 test('every reaction names a real salience', () => {
   for (const [name, reaction] of Object.entries(REACTIONS)) assert.ok(reaction.salience >= 0 && reaction.salience <= 1, name);
+});
+
+test('compaction is heard at normal chattiness and plays the suitcase pose by itself', () => {
+  const { compact } = REACTIONS;
+  assert.ok(compact.salience >= CHATTINESS.normal.floor, 'not dropped under the default chattiness');
+  assert.equal(compact.urgent, true);
+  assert.equal(compact.react.state, 'compacting', 'does not rely on the tool category, which the next tool call replaces');
+  assert.ok(compact.react.ms >= 5000);
 });

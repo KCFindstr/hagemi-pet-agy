@@ -6,7 +6,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LINES, UI, fill } from '../sidecars/pet/lib/lines.mjs';
 
@@ -39,6 +39,12 @@ const stage = spawn(process.execPath, [join(ROOT, 'tools', 'preview.mjs')], { en
 const userDir = mkdtempSync(join(tmpdir(), 'hagemi-media-'));
 const child = spawn(browser, ['--headless=new', `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${userDir}`, `--window-size=${W},${STILL_H}`, '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
 const cleanup = () => {
+  // On Windows the Edge we started hands off to other processes, which outlive it. They are found
+  // by this run's own profile folder, so no other browser is touched.
+  if (process.platform === 'win32') {
+    const match = userDir.replace(/'/g, "''");
+    spawnSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='${basename(browser)}'" | Where-Object { $_.CommandLine -like '*${match}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { stdio: 'ignore', windowsHide: true });
+  }
   for (const p of [child, stage]) try { p.kill(); } catch {}
   try { rmSync(userDir, { recursive: true, force: true }); } catch {}
 };
@@ -245,6 +251,28 @@ const SCENES = {
     for (let i = 1; i <= 20; i++) steps.push([3800 + i * 40, () => mouse('mouseMoved', W - 172 - i * 12.4, y)]);
     await record('dock', 6, steps);
   },
+  // Two messages typed into her chat window, with the rehearsal stage's made-up replies.
+  async chat() {
+    await load({ x: 0.24, y: 0.6 });
+    await preload(['thinking', 'happy', 'smug']);
+    const ask = text => {
+      const steps = [];
+      Array.from(text).forEach((char, i) => steps.push([i * 55, () => cmd('Input.insertText', { text: char })]));
+      steps.push([Array.from(text).length * 55 + 350, async () => {
+        await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: String.fromCharCode(13) });
+        await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      }]);
+      return steps;
+    };
+    const shift = (steps, by) => steps.map(([at, step]) => [at + by, step]);
+    // A retake starts from an empty chat, not on top of the last take's messages.
+    await record('chat', 11.5, [
+      [0, () => js(`window.__rehearse('Chat', 'clear')`)],
+      [200, pet('openChat()')],
+      ...shift(ask(UI[LANG].chat_suggest_1), 900),
+      ...shift(ask(UI[LANG].chat_suggest_2), 6200),
+    ]);
+  },
   // The other language, to show she speaks both.
   async language() {
     await load({ lang: OTHER });
@@ -266,6 +294,8 @@ const SCENES = {
     await mouse('mouseMoved', x, y + 30);
     await sleep(200);
     await mouse('mouseMoved', x + 2, y + 32);
+    // Resting in the pane, so the menu offers to float.
+    await js(`window.__rehearse('Desktop', 'paused')`);
     await mouse('mousePressed', x + 2, y + 32, 2, 'right', 1);
     await mouse('mouseReleased', x + 2, y + 32, 0, 'right', 1);
     await sleep(500);
@@ -279,6 +309,7 @@ const SCENES = {
       const box = (await cmd('DOM.getBoxModel', { nodeId })).result;
       if (!box) continue;
       const q = box.model.content, px = (q[0] + q[4]) / 2, py = (q[1] + q[5]) / 2;
+      await js(`window.__rehearse('Desktop', 'running')`);
       await mouse('mouseMoved', px, py);
       await mouse('mousePressed', px, py, 1, 'left', 1);
       await mouse('mouseReleased', px, py, 0, 'left', 1);

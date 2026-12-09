@@ -46,6 +46,8 @@ export function parseConversations(response) {
       steps: Number(value.stepCount) || 0,
       modifiedAt: millis(value.lastModifiedTime),
       userInputAt: millis(value.lastUserInputTime),
+      userInputStep: Number(value.lastUserInputStepIndex) || 0,
+      viewedAt: millis(value.annotations?.lastUserViewTime),
       parentId: metadata.parentConversationId || null,
       termination: (value.latestExecutorTerminationReason || '').replace('EXECUTOR_TERMINATION_REASON_', ''),
       // Steps paused on the user: a question or a permission prompt.
@@ -76,6 +78,9 @@ export function diffConversations(previous, next, now) {
 
 const TAIL_WINDOW = 48 * 1024;
 const REQUEST = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
+const COMPACT_COMMAND = /^\/compact\b/i;
+// How long the tail of a chat that just finished is kept, so a quick command after it is told apart.
+const QUICK_LOOK_MS = 120000;
 
 export class TranscriptTail {
   // since: on the first read, steps older than this are context and report nothing.
@@ -87,10 +92,11 @@ export class TranscriptTail {
     this.lastTool = null;
     this.toolCount = 0;
     this.errors = 0;
-    this.inputTokens = 0;
+    this.contextTokens = 0;
     this.lastUserText = '';
     this.lastAgentText = '';
-    this.compacting = false;
+    // Compaction in the current turn: reported once, whether /compact or the agent started it.
+    this.turnCompacted = false;
     this.lastStepAt = 0;
     this.lastStepRunning = false;
   }
@@ -136,12 +142,22 @@ export class TranscriptTail {
       if (match) this.lastUserText = match[1];
       this.toolCount = 0;
       this.errors = 0;
+      this.turnCompacted = false;
+      // A manual /compact finishes within a second or two: she hops on as it starts, not after.
+      if (match && COMPACT_COMMAND.test(match[1])) {
+        this.turnCompacted = true;
+        events.push({ type: 'compact', phase: 'start' });
+      }
     } else if (step.type === 'GENERIC' && step.source === 'MODEL' && step.content) {
       this.lastAgentText = String(step.content);
     } else if (step.type === 'CHECKPOINT') {
-      events.push({ type: 'compact' });
+      // Written when compaction is done. The /compact that started it already said so.
+      if (!this.turnCompacted) events.push({ type: 'compact', phase: 'auto' });
+      this.turnCompacted = true;
     } else if (step.type === 'PLANNER_RESPONSE') {
-      if (step.input_tokens) this.inputTokens = Number(step.input_tokens) || this.inputTokens;
+      // input_tokens is only the part the cache missed; the context is that plus what it hit.
+      const context = (Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0);
+      if (context) this.contextTokens = context;
       for (const call of step.tool_calls || []) {
         const category = toolCategory(call.name);
         if (category) {
@@ -171,6 +187,16 @@ export class Monitor {
     this.timer = null;
     this.healthy = false;
     this.bigContextWarned = new Set();
+    this.ignoring = false;
+    this.ignored = new Set();
+  }
+
+  // While on, conversations that appear are someone else's business (her own headless look at the
+  // screen), and stay out of her events and facts for good. A look can start and finish between two
+  // polls, so turning it off waits for one more poll, and the look's own id is ignored outright.
+  ignoreNew(on, id) {
+    if (id) this.ignored.add(String(id));
+    if (on) { this.ignoring = true; this.ignoreEnding = false; } else if (this.ignoring) this.ignoreEnding = true;
   }
 
   tailFor(id, since) {
@@ -185,9 +211,13 @@ export class Monitor {
   async poll() {
     const response = await this.ls.call('GetAllCascadeTrajectories', { excludeSubtrajectories: false });
     const next = parseConversations(response);
+    if (this.ignoring && this.conversations) for (const id of next.keys()) if (!this.conversations.has(id)) this.ignored.add(id);
+    for (const id of this.ignored) next.delete(id);
+    if (this.ignoreEnding) { this.ignoring = false; this.ignoreEnding = false; }
     const now = this.now();
-    const events = diffConversations(this.conversations, next, now);
-    const firstPoll = !this.conversations;
+    const previous = this.conversations;
+    const events = diffConversations(previous, next, now);
+    const firstPoll = !previous;
     this.conversations = next;
 
     for (const event of events) {
@@ -198,7 +228,12 @@ export class Monitor {
         const tail = this.tails.get(event.id);
         if (tail) {
           // Catch the last steps before reporting on the turn.
-          for (const late of await tail.read()) this.onEvent({ ...late, id: event.id });
+          for (const late of await tail.read()) {
+            this.onEvent({ ...late, id: event.id });
+            if (late.type === 'compact') { this.category = 'compacting'; this.categoryAt = now; }
+          }
+          // Nothing but a compaction: no "all done" over the suitcase.
+          event.compactedOnly = tail.turnCompacted && tail.toolCount === 0;
           event.toolCount = tail.toolCount;
           event.errors = tail.errors;
           event.agentText = tail.lastAgentText;
@@ -224,13 +259,33 @@ export class Monitor {
         }
         if (event.type === 'compact') { this.category = 'compacting'; this.categoryAt = now; }
       }
-      if (!conversation.parentId && tail.inputTokens >= 400000 && !this.bigContextWarned.has(conversation.id)) {
+      if (!conversation.parentId && tail.contextTokens >= 400000 && !this.bigContextWarned.has(conversation.id)) {
         this.bigContextWarned.add(conversation.id);
-        this.onEvent({ type: 'context_big', id: conversation.id, title: conversation.title, tokens: tail.inputTokens });
+        this.onEvent({ type: 'context_big', id: conversation.id, title: conversation.title, tokens: tail.contextTokens });
       }
     }
-    // Forget tails of finished conversations so a long session does not accumulate them.
-    for (const id of this.tails.keys()) if (next.get(id)?.status !== 'running' && !events.some(e => e.id === id)) this.tails.delete(id);
+    // A command can start and finish between two polls, as /compact usually does: the chat was idle
+    // both times but has new steps. One look at its tail catches the compaction.
+    if (previous) for (const conversation of next.values()) {
+      const before = previous.get(conversation.id);
+      if (conversation.parentId || conversation.status === 'running' || !before || before.status === 'running') continue;
+      if (conversation.steps <= before.steps && conversation.modifiedAt <= before.modifiedAt) continue;
+      const tail = this.tailFor(conversation.id, now - 15000);
+      for (const event of await tail.read()) {
+        if (event.type !== 'compact') continue;
+        this.onEvent({ ...event, id: conversation.id, title: conversation.title, quick: true });
+        this.lastActivityAt = now;
+      }
+    }
+
+    // Forget tails of finished conversations so a long session does not accumulate them. A recent
+    // one is kept a little longer, so a second quick command does not report the first again.
+    for (const id of this.tails.keys()) {
+      const conversation = next.get(id);
+      if (conversation?.status === 'running' || events.some(e => e.id === id)) continue;
+      if (conversation && now - conversation.modifiedAt < QUICK_LOOK_MS) continue;
+      this.tails.delete(id);
+    }
 
     for (const event of events) this.onEvent(event);
     this.onFacts?.(this.facts(next, now));
@@ -244,6 +299,8 @@ export class Monitor {
     const subagents = all.filter(c => c.status === 'running' && c.parentId);
     if (!roots.length && !subagents.length) this.category = null;
     const primary = roots.slice().sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
+    // The conversation her status panel describes: the busiest one, else the last one you touched.
+    const shown = primary || all.filter(c => !c.parentId).sort((a, b) => Math.max(b.modifiedAt, b.viewedAt) - Math.max(a.modifiedAt, a.viewedAt))[0];
     const tail = primary && this.tails.get(primary.id);
     const longestRun = roots.reduce((longest, c) => Math.max(longest, now - (this.starts.get(c.id) || now)), 0);
     // Quiet tail while a turn is live: the model is thinking rather than using a tool.
@@ -256,7 +313,8 @@ export class Monitor {
       category: stale && this.category !== 'delegating' ? null : this.category,
       lastTool: tail?.lastTool || null,
       toolCount: tail?.toolCount || 0,
-      inputTokens: tail?.inputTokens || 0,
+      contextTokens: tail?.contextTokens || 0,
+      focus: shown ? { id: shown.id, steps: shown.steps, turnSteps: Math.max(0, shown.steps - shown.userInputStep - 1), running: shown.status === 'running' } : null,
       longestRunMs: longestRun,
       idleMs: roots.length || subagents.length ? 0 : now - this.lastActivityAt,
       userText: tail?.lastUserText || '',

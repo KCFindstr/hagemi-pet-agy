@@ -1,5 +1,7 @@
-// The pet's presence on screen: stage, pose loading, drag and throw, petting, bubble, menu and
-// the bridge to the sidecar. It all lives in a closed shadow root so the app's UI is untouched.
+// The pet's presence on screen: stage, pose loading, drag and throw, petting, bubble, menu, chat
+// and the bridge to the sidecar. It all lives in a closed shadow root so the app's UI is untouched.
+// It runs in four homes: over the app window (CDP), in the side pane, in the floating desktop
+// window, and on the rehearsal stage.
 HAGEMI.boot = async function boot(send, options = {}) {
   const { clamp, lerp, rand } = HAGEMI.util;
   const { STAGE, MARGIN } = HAGEMI;
@@ -7,6 +9,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const HOST_ID = 'hagemi-pet-host';
   const FADE_MS = 120;
   const POSE_CACHE = 10;
+  const home = options.desktop ? 'desktop' : options.embedded ? 'pane' : options.standalone ? 'preview' : 'window';
+  // The desktop window's own doors (desktop/preload.cjs): cursor, mouse, focus and screenshots.
+  const desk = home === 'desktop' ? window.hagemiDesktop || null : null;
+  // Only the side pane cannot see the screen: it is a frame inside the app.
+  const canLook = home !== 'pane';
 
   document.getElementById(HOST_ID)?.remove();
   const host = document.createElement('div');
@@ -23,15 +30,26 @@ HAGEMI.boot = async function boot(send, options = {}) {
     parent.appendChild(element);
     return element;
   };
+  const button = (className, parent, label, onClick) => {
+    const element = make('button', className, parent);
+    element.type = 'button';
+    if (label != null) element.textContent = label;
+    if (onClick) element.addEventListener('click', onClick);
+    return element;
+  };
   const stage = make('div', 'stage');
   const backCanvas = make('canvas', 'layer', stage);
   const glCanvas = make('canvas', 'layer', stage);
   const frontCanvas = make('canvas', 'layer', stage);
   const hit = make('div', 'hit', stage);
+  // Nothing to catch until her first pose brings its outline.
+  hit.style.clipPath = 'polygon(0 0, 0 0, 0 0)';
   const bubble = make('div', 'bubble');
   const bubbleMark = make('span', 'mark', bubble);
   const bubbleText = make('span', 'text', bubble);
   const hud = make('div', 'hud');
+  const chat = make('div', 'chat');
+  chat.setAttribute('role', 'dialog');
   const menu = make('div', 'menu');
   menu.setAttribute('role', 'menu');
   const panel = make('div', 'panel');
@@ -46,12 +64,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let settings = { language: 'en', size: 'm', hidden: false, muted: false, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
+  let desktopState = { supported: false }, deskCard = null;
   let hudRows = [];
   let scale = 0, pixelRatio = 0, screenRatio = 0, spriteW = 0, spriteH = 0;
   let x = 0, y = 0, vx = 0, vy = 0;
   let dragging = null;
   const abort = new AbortController();
   const listen = (target, type, handler, extra = {}) => target.addEventListener(type, handler, { signal: abort.signal, ...extra });
+  const t = (key, fallback = '') => ui[key] || fallback;
 
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   animator.setReducedMotion(reducedMotion.matches);
@@ -120,10 +140,32 @@ HAGEMI.boot = async function boot(send, options = {}) {
       if (!pose || wantedPose !== name || current === pose) return;
       previous = current;
       current = pose;
+      // Her clickable outline follows the pose. The browser does the hit-testing, so it works
+      // even where a plugin's iframe would swallow the page's own pointer events.
+      hit.style.clipPath = pose.clipPath;
       fade = previous ? 0 : 1;
       fadeStart = performance.now();
       if (previous) animator.play('pop');
     });
+  }
+  // A small cut-out of a pose on a canvas: her face for the chat header, or all of her.
+  async function portrait(canvas, name, face) {
+    const blob = await requestArt(name), info = HAGEMI.rigData[name];
+    if (!blob || !info || !running) return;
+    const bitmap = await createImageBitmap(blob);
+    const ratio = Math.min(2, window.devicePixelRatio || 1), width = canvas.clientWidth || 40, height = canvas.clientHeight || 40;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    if (face && info.eyes) {
+      const [[ax, ay], [bx, by]] = info.eyes, gap = Math.max(50, Math.hypot(bx - ax, by - ay)), size = gap * 3.1;
+      ctx.drawImage(bitmap, (ax + bx) / 2 - size / 2, (ay + by) / 2 - size * 0.46, size, size, 0, 0, canvas.width, canvas.height);
+    } else {
+      const fit = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+      ctx.drawImage(bitmap, (canvas.width - bitmap.width * fit) / 2, canvas.height - bitmap.height * fit, bitmap.width * fit, bitmap.height * fit);
+    }
+    bitmap.close();
   }
 
   function applySize() {
@@ -158,22 +200,24 @@ HAGEMI.boot = async function boot(send, options = {}) {
   // Her spot is kept as a fraction of the window: a hidden window measures zero when she
   // arrives, and a resize should carry her along rather than strand her.
   let anchor = null, docked = null;
+  // The side pane, the app window and the desktop are different shapes, so each remembers its own spot.
+  const positionKey = { desktop: 'desktopPosition', pane: 'panelPosition' }[home] || 'position';
   function placeInitial() {
-    const p = settings.position;
+    const p = settings[positionKey];
     anchor = p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null;
     docked = p && (p.dock === 'left' || p.dock === 'right') ? p.dock : null;
     settle();
   }
   function settle() {
     if (viewW() < 8 || viewH() < 8) return;
-    if (!anchor) anchor = { x: 1 - (spriteW * 0.7) / viewW(), y: 1 - (spriteH * 0.62) / viewH() };
+    if (!anchor) anchor = { x: home === 'pane' ? 0.5 : 1 - (spriteW * 0.7) / viewW(), y: 1 - (spriteH * 0.62) / viewH() };
     x = anchor.x * viewW();
     y = anchor.y * viewH();
     keepInBounds();
   }
 
   // ---- Bubble ---------------------------------------------------------------------------
-  let lastKeyAt = -1e9, lastPointerAt = performance.now();
+  let lastKeyAt = -1e9, lastPointerAt = performance.now(), systemIdleMs = null;
   let speech = null, speechQueue = [];
   function placeBubble() {
     const width = bubble.offsetWidth, height = bubble.offsetHeight;
@@ -225,17 +269,32 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
   listen(bubble, 'click', closeBubble);
 
-  // ---- HUD and menu ---------------------------------------------------------------------
+  // ---- HUD ------------------------------------------------------------------------------
   function renderHud() {
     hud.replaceChildren();
     for (const row of hudRows) {
+      if (row.kind === 'head') {
+        make('div', 'head', hud).textContent = row.label;
+        continue;
+      }
+      if (row.kind === 'tiles') {
+        const tiles = make('div', 'tiles', hud);
+        for (const tile of row.tiles || []) {
+          const cell = make('div', 'tile', tiles);
+          make('b', 'tile-value', cell).textContent = tile.value;
+          make('span', 'tile-label', cell).textContent = tile.label;
+        }
+        continue;
+      }
+      // A head-less group, like the agents, sits under a hairline instead.
+      if (row.kind === 'rule') { make('div', 'rule', hud); continue; }
       const line = make('div', 'row', hud);
       make('span', 'label', line).textContent = row.label;
       if (row.level != null) {
         const meter = make('span', 'meter', line);
         const fill = make('span', 'fill', meter);
         fill.style.width = `${Math.round(row.level * 100)}%`;
-        fill.dataset.tone = row.level < 0.1 ? 'bad' : row.level < 0.25 ? 'warn' : 'ok';
+        fill.dataset.tone = row.tone || (row.level < 0.1 ? 'bad' : row.level < 0.25 ? 'warn' : 'ok');
       }
       make('span', 'value', line).textContent = row.value;
     }
@@ -248,43 +307,71 @@ HAGEMI.boot = async function boot(send, options = {}) {
     hud.style.transform = `translate3d(${left}px, ${top}px, 0)`;
   }
   let hoverTimer = 0;
-  function showHud() { if (hudRows.length && !dragging && !menu.classList.contains('show') && !panel.classList.contains('show')) { renderHud(); hud.classList.add('show'); placeHud(); animator.setMood({ showStash: true }); } }
+  const menuOpen = () => menu.classList.contains('show'), panelOpen = () => panel.classList.contains('show'), chatOpen = () => chat.classList.contains('show');
+  function showHud() { if (hudRows.length && !dragging && !menuOpen() && !panelOpen()) { renderHud(); hud.classList.add('show'); placeHud(); animator.setMood({ showStash: true }); } }
   function hideHud() { hud.classList.remove('show'); animator.setMood({ showStash: false }); }
 
+  // ---- Menu -----------------------------------------------------------------------------
+  // The desktop window, as the menu and settings offer it: float, come back, or set it up.
+  function floatAction() {
+    if (home === 'desktop') return { icon: '🏠', label: t('menu_back', 'Back to the side pane'), run: () => send({ type: 'desktop', action: 'pause' }) };
+    if (!desktopState.supported) return null;
+    if (desktopState.installed && desktopState.enabled && desktopState.running) return null;
+    if (desktopState.installed) return { icon: '🪟', label: t('menu_float', 'Float on the desktop'), run: () => send({ type: 'desktop', action: 'resume' }) };
+    return { icon: '🪟', label: `${t('menu_float', 'Float on the desktop')}…`, run: () => openPanel('desktop') };
+  }
   function openMenu(px, py) {
     // The status panel would open behind the menu once the hover delay ran out.
     clearTimeout(hoverTimer);
     hideHud();
     menu.replaceChildren();
-    const item = (label, action, checked) => {
-      const button = make('button', 'item', menu);
-      button.type = 'button';
-      button.setAttribute('role', 'menuitem');
-      button.textContent = (checked ? '✓ ' : '') + label;
-      button.addEventListener('click', () => { closeMenu(); action(); });
+    const item = (icon, label, action, { checked, lead } = {}) => {
+      const entry = button(`item${lead ? ' lead' : ''}`, menu, null, () => { closeMenu(); action(); });
+      entry.setAttribute('role', checked === undefined ? 'menuitem' : 'menuitemcheckbox');
+      if (checked !== undefined) entry.setAttribute('aria-checked', String(!!checked));
+      make('span', 'icon', entry).textContent = icon;
+      entry.appendChild(document.createTextNode(label));
+      if (checked) make('span', 'check', entry).textContent = '✓';
+    };
+    const segments = (icon, choices, chosen, pick) => {
+      const row = make('div', 'seg', menu);
+      make('span', 'icon', row).textContent = icon;
+      for (const [key, label] of choices) {
+        const choice = button('', row, label, () => { pick(key); openMenu(px, py); });
+        choice.setAttribute('aria-pressed', String(key === chosen));
+      }
     };
     const divider = () => make('div', 'divider', menu);
-    item(ui.talk || 'Say something', () => send({ type: 'talk' }));
-    item(ui.pat || 'Pat her head', () => petted());
+    item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat(), { lead: true });
+    item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
+    item('🤚', t('pat', 'Pat her head'), () => petted());
     divider();
-    item(ui.language_en || 'English', () => patch({ language: 'en' }), settings.language === 'en');
-    item(ui.language_zhs || '简体中文', () => patch({ language: 'zhs' }), settings.language === 'zhs');
-    item(ui.language_auto || 'Follow app language', () => patch({ language: 'auto' }), settings.language === 'auto');
+    segments('🌐', [['en', 'EN'], ['zhs', '中文'], ['auto', t('language_auto_short', 'Auto')]], settings.language, value => patch({ language: value }));
+    segments('📏', [['s', t('size_s', 'Small')], ['m', t('size_m', 'Medium')], ['l', t('size_l', 'Large')]], settings.size, value => patch({ size: value }));
     divider();
-    for (const [key, label] of [['s', ui.size_s || 'Small'], ['m', ui.size_m || 'Medium'], ['l', ui.size_l || 'Large']]) item(label, () => patch({ size: key }), settings.size === key);
+    const float = floatAction();
+    if (float) item(float.icon, float.label, float.run);
+    item('🔇', t('mute', 'Mute comments'), () => patch({ muted: !settings.muted }), { checked: !!settings.muted });
+    item('✨', t('ai', 'AI comments'), () => patch({ ai: { enabled: !settings.ai?.enabled } }), { checked: !!settings.ai?.enabled });
+    item('🙈', t('hide', 'Hide for 1 hour'), () => patch({ hiddenUntil: Date.now() + 3600000 }));
     divider();
-    item(ui.mute || 'Mute comments', () => patch({ muted: !settings.muted }), settings.muted);
-    item(ui.ai || 'AI comments', () => patch({ ai: { enabled: !settings.ai?.enabled } }), settings.ai?.enabled);
-    item(ui.settings || 'Settings…', () => openPanel());
-    item((updateState.phase === 'available' ? ui.update_available_menu : ui.update_menu) || '🐾 Check for updates…', () => { openPanel(); if (updateState.phase === 'idle') send({ type: 'update_check' }); });
-    item(ui.hide || 'Hide for 1 hour', () => patch({ hiddenUntil: Date.now() + 3600000 }));
+    item('⚙️', t('settings', 'Settings…'), () => openPanel());
+    // The labels carry their own emoji for older menus; here it moves into the icon column.
+    const updateLabel = ((updateState.phase === 'available' ? ui.update_available_menu : ui.update_menu) || 'Check for updates…').replace(/^\p{Extended_Pictographic}️?\s*/u, '');
+    item(updateState.phase === 'available' ? '✨' : '🐾', updateLabel, () => {
+      openPanel();
+      // A check is cached for a minute, so a click after a recent one does not ask GitHub again.
+      if (['idle', 'current', 'error'].includes(updateState.phase)) send({ type: 'update_check' });
+    });
     menu.classList.add('show');
     const width = menu.offsetWidth, height = menu.offsetHeight;
     menu.style.transform = `translate3d(${clamp(px, 6, viewW() - width - 6)}px, ${clamp(py, 6, viewH() - height - 6)}px, 0)`;
+    syncDesktop();
   }
-  function closeMenu() { menu.classList.remove('show'); }
+  function closeMenu() { if (menuOpen()) { menu.classList.remove('show'); syncDesktop(); } }
   // A closed shadow root hides its insides from the window, so clicks are told apart in two places:
   // the window only sees clicks elsewhere in the app, and the root sees which of her parts was hit.
+  // The chat stays open on purpose: you may want to read code while talking.
   listen(window, 'pointerdown', event => { if (!event.composedPath().includes(host)) { closeMenu(); closePanel(); } }, { capture: true });
   listen(root, 'pointerdown', event => {
     const path = event.composedPath();
@@ -292,6 +379,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!path.includes(panel) && !path.includes(menu)) closePanel();
   }, { capture: true });
 
+  // ---- Settings -------------------------------------------------------------------------
   // Settings live on the pet: the app offers plugins no way to open a pane on demand.
   let modelChoices = [], usage = null;
   function renderUpdate() {
@@ -306,25 +394,99 @@ HAGEMI.boot = async function boot(send, options = {}) {
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     status.textContent = ui[`update_status_${updateState.phase}`] || ui.update_status_idle;
-    if (['available', 'manual'].includes(updateState.phase) && updateState.latestSha) status.textContent += ` (${updateState.latestSha.slice(0, 7)})`;
+    if (['available', 'manual'].includes(updateState.phase) && updateState.latestSha) status.textContent += ` (${updateState.latestVersion ? `v${updateState.latestVersion}` : updateState.latestSha.slice(0, 7)})`;
     if (updateState.reason) make('div', 'panel-note update-reason', updateCard).textContent = ui[`update_reason_${updateState.reason}`] || '';
-    const button = make('button', 'update-button', updateCard);
-    button.type = 'button';
+    const action = button('update-button', updateCard);
     const install = updateState.phase === 'available' && updateState.canInstall;
-    button.textContent = install ? ui.update_install : updateState.phase === 'checking' ? ui.update_checking : updateState.phase === 'installing' ? ui.update_installing : updateState.phase === 'installed' ? ui.update_installed : ui.update_check;
-    button.disabled = ['checking', 'installing', 'installed'].includes(updateState.phase);
-    button.addEventListener('click', () => send({ type: install ? 'update_install' : 'update_check' }));
+    action.textContent = install ? ui.update_install : updateState.phase === 'checking' ? ui.update_checking : updateState.phase === 'installing' ? ui.update_installing : updateState.phase === 'installed' ? ui.update_installed : ui.update_check;
+    action.disabled = ['checking', 'installing', 'installed'].includes(updateState.phase);
+    action.addEventListener('click', () => send({ type: install ? 'update_install' : 'update_check' }));
   }
-  function openPanel() {
+  // The floating desktop window: what it is doing, and the one button that moves it along.
+  function renderDesktop() {
+    if (!deskCard) return;
+    deskCard.replaceChildren();
+    deskCard.style.display = desktopState.supported ? '' : 'none';
+    if (!desktopState.supported) return;
+    const title = make('div', 'update-title', deskCard);
+    make('span', 'update-paw', title).textContent = '🪟';
+    make('b', '', title).textContent = t('section_desktop', 'Floating desktop pet');
+    const status = make('div', 'panel-note update-status', deskCard);
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    const action = (label, what, soft) => button(`update-button${soft ? ' soft' : ''}`, deskCard, label, () => send({ type: 'desktop', action: what }));
+    const shortcut = () => {
+      if (!shortcutKeys) return;
+      const hint = make('div', 'desk-hint', deskCard);
+      const [before, after = ''] = t('desktop_shortcut', 'Show or hide me: {key}').split('{key}');
+      hint.append(before);
+      make('kbd', '', hint).textContent = shortcutKeys;
+      hint.append(after);
+    };
+    const { installed, enabled, running, connected, installing, progress, error } = desktopState;
+    if (installing) {
+      const phase = progress?.phase || 'download';
+      const percent = progress?.total ? Math.round((progress.received / progress.total) * 100) : 0;
+      status.textContent = phase === 'download' ? fillIn(t('desktop_downloading', 'Downloading… {percent}%'), { percent }) : t(`desktop_${phase === 'verify' ? 'verifying' : 'unpacking'}`, '…');
+      const bar = make('div', 'desk-progress', deskCard);
+      make('span', '', bar).style.width = `${phase === 'download' ? Math.max(4, percent) : 100}%`;
+      return;
+    }
+    if (!installed) {
+      status.textContent = error === 'setup_failed' ? t('desktop_error_setup') : t('desktop_intro', 'Let me float anywhere on your desktop, over every app.');
+      action(error === 'setup_failed' ? t('desktop_retry', 'Try again') : t('desktop_setup', '✨ Set up floating pet'), 'setup');
+      make('div', 'desk-hint', deskCard).textContent = t('desktop_setup_size', '');
+      if (desktopState.setupCommand) {
+        make('div', 'desk-hint', deskCard).textContent = t('desktop_or_run', 'Or run this in a terminal:');
+        const row = make('div', 'desk-cmd', deskCard);
+        const code = make('code', '', row);
+        code.textContent = desktopState.setupCommand;
+        const copy = button('', row, t('desktop_copy', 'Copy'), async () => {
+          try { await navigator.clipboard.writeText(desktopState.setupCommand); } catch {
+            const range = document.createRange();
+            range.selectNodeContents(code);
+            const selection = root.getSelection ? root.getSelection() : window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          copy.textContent = t('desktop_copied', 'Copied!');
+          setTimeout(() => { copy.textContent = t('desktop_copy', 'Copy'); }, 1600);
+        });
+      }
+      return;
+    }
+    if (error === 'crashed') {
+      status.textContent = t('desktop_error_crashed');
+      action(t('desktop_retry', 'Try again'), 'resume');
+      return;
+    }
+    if (enabled) {
+      status.textContent = running && (connected || home === 'desktop') ? t('desktop_running') : t('desktop_starting');
+      action(t('desktop_back', 'Back to the side pane'), 'pause', true);
+      shortcut();
+      return;
+    }
+    status.textContent = t('desktop_paused');
+    action(t('desktop_float', 'Float on the desktop'), 'resume');
+  }
+  // The show/hide shortcut as the keyboard prints it. The desktop window says which one it got;
+  // elsewhere the first choice is shown.
+  const keyLabel = accelerator => (!accelerator ? '' : /Mac/i.test(navigator.platform)
+    ? accelerator.replace('Control', '⌃').replace('Alt', '⌥').replace('Shift', '⇧').replace(/\+/g, '')
+    : accelerator.replace('Control', 'Ctrl'));
+  let shortcutKeys = keyLabel('Control+Alt+H');
+  desk?.shortcut?.().then(accelerator => { shortcutKeys = keyLabel(accelerator); renderDesktop(); }).catch(() => {});
+  const fillIn = (template, vars) => String(template).replace(/\{(\w+)\}/g, (whole, key) => (vars[key] === undefined ? whole : String(vars[key])));
+
+  function openPanel(focus) {
     panel.replaceChildren();
     const s = settings, ai = settings.ai || {};
     const head = make('div', 'panel-head', panel);
     make('b', '', head).textContent = ui.settings_title || 'Hagemi settings';
-    const close = make('button', 'panel-close', head);
-    close.type = 'button';
+    const close = button('panel-close', head, '×', closePanel);
     close.setAttribute('aria-label', ui.close || 'Close');
-    close.textContent = '×';
-    close.addEventListener('click', closePanel);
+    deskCard = make('div', 'desk-card', panel);
+    renderDesktop();
     updateCard = make('div', 'update-card', panel);
     renderUpdate();
     const section = title => { make('div', 'panel-section', panel).textContent = title; };
@@ -368,6 +530,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
     field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
+    field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
     section(ui.section_ai || 'AI comments');
@@ -401,15 +564,236 @@ HAGEMI.boot = async function boot(send, options = {}) {
       link.rel = 'noopener noreferrer';
       link.textContent = ui[key] || href;
     }
+    const wasOpen = panelOpen();
     panel.classList.add('show');
-    const width = panel.offsetWidth, height = panel.offsetHeight;
-    const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
-    panel.style.transform = `translate3d(${clamp(left, 8, viewW() - width - 8)}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
+    if (!wasOpen) {
+      const width = panel.offsetWidth, height = panel.offsetHeight;
+      const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
+      panel.style.transform = `translate3d(${clamp(left, 8, viewW() - width - 8)}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
+    }
+    if (focus === 'desktop') deskCard.scrollIntoView({ block: 'nearest' });
     send({ type: 'panelOpened' });
+    syncDesktop();
   }
-  function closePanel() { panel.classList.remove('show'); }
+  function closePanel() { if (panelOpen()) { panel.classList.remove('show'); syncDesktop(); } }
   // Typing in the form must not reach the app's keyboard shortcuts or composer.
   for (const type of ['keydown', 'keyup', 'keypress']) listen(panel, type, event => { event.stopPropagation(); if (event.key === 'Escape') closePanel(); });
+
+  // ---- Chat -----------------------------------------------------------------------------
+  let chatState = { messages: [], busy: false, model: '' }, chatBuilt = null, lookArmed = false, capturing = false, chatSpot = null, shownModel = '';
+  function buildChat() {
+    const head = make('div', 'chat-head', chat);
+    const avatar = make('div', 'chat-avatar', head);
+    const face = make('canvas', '', avatar);
+    const dot = make('span', 'chat-dot', head);
+    const who = make('div', 'chat-who', head);
+    const name = make('div', 'chat-name', who);
+    const model = make('div', 'chat-model', who);
+    const clear = button('chat-btn', head, '🧹', () => send({ type: 'chat_clear' }));
+    const close = button('chat-btn close', head, '×', closeChat);
+    const log = make('div', 'chat-log', chat);
+    log.setAttribute('aria-live', 'polite');
+    const compose = make('div', 'chat-compose', chat);
+    const tools = make('div', 'chat-tools', compose);
+    const look = button('look', tools, '', () => { lookArmed = !lookArmed; renderChat(); input.focus(); });
+    const hint = make('span', 'chat-hint', tools);
+    const row = make('div', 'chat-row', compose);
+    const input = make('textarea', '', row);
+    input.rows = 1;
+    input.maxLength = 2000;
+    const go = button('send', row, null, submitChat);
+    go.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="15.6" rx="5.2" ry="4.4"/><ellipse cx="5.6" cy="10.2" rx="2.1" ry="2.6"/><ellipse cx="9.3" cy="6.2" rx="2.1" ry="2.7"/><ellipse cx="14.7" cy="6.2" rx="2.1" ry="2.7"/><ellipse cx="18.4" cy="10.2" rx="2.1" ry="2.6"/></svg>';
+    // Enter sends, Shift+Enter breaks the line, and nothing sends mid-composition in an IME.
+    listen(input, 'keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submitChat(); }
+    });
+    listen(input, 'input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(110, input.scrollHeight)}px`; renderChatControls(); });
+    for (const type of ['keydown', 'keyup', 'keypress']) listen(chat, type, event => { event.stopPropagation(); if (event.key === 'Escape' && type === 'keydown') closeChat(); });
+    // Dragged by its header, so it can sit wherever it is least in the way.
+    let drag = null;
+    listen(head, 'pointerdown', event => {
+      if (event.button !== 0 || event.target.closest?.('button')) return;
+      head.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, dx: event.clientX - (chatSpot?.left || 0), dy: event.clientY - (chatSpot?.top || 0) };
+    });
+    listen(head, 'pointermove', event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      chatSpot = { left: event.clientX - drag.dx, top: event.clientY - drag.dy };
+      placeChat();
+    });
+    const endDrag = () => { drag = null; };
+    listen(head, 'pointerup', endDrag);
+    listen(head, 'pointercancel', endDrag);
+    portrait(face, 'idle', true);
+    return { avatar, dot, name, model, clear, close, log, look, hint, input, go };
+  }
+  function placeChat() {
+    const width = chat.offsetWidth, height = chat.offsetHeight;
+    if (!chatSpot) {
+      // Beside her when there is room, else above her, as in a narrow side pane.
+      if (viewW() < width + spriteW * 0.9 + 24) chatSpot = { left: (viewW() - width) / 2, top: y - spriteH * 0.5 - height - 8 };
+      else chatSpot = { left: x + spriteW * 0.42 + width + 8 < viewW() ? x + spriteW * 0.42 : x - spriteW * 0.42 - width, top: y - height * 0.62 };
+    }
+    chatSpot = { left: clamp(chatSpot.left, 8, Math.max(8, viewW() - width - 8)), top: clamp(chatSpot.top, 8, Math.max(8, viewH() - height - 8)) };
+    chat.style.transform = `translate3d(${chatSpot.left}px, ${chatSpot.top}px, 0)`;
+  }
+  function openChat() {
+    chatBuilt ||= buildChat();
+    closeMenu();
+    hideHud();
+    const wasOpen = chatOpen();
+    chat.classList.add('show');
+    renderChat();
+    if (!wasOpen) placeChat();
+    syncDesktop();
+    // Focus once the desktop window may take it.
+    setTimeout(() => chatBuilt.input.focus(), desk ? 60 : 0);
+  }
+  function closeChat() {
+    if (!chatOpen()) return;
+    chat.classList.remove('show');
+    syncDesktop();
+  }
+  function renderChatControls() {
+    const c = chatBuilt;
+    const waiting = chatState.busy || capturing;
+    c.look.disabled = !canLook || waiting;
+    c.look.setAttribute('aria-pressed', String(lookArmed && canLook));
+    c.look.textContent = t('chat_look', '📷 Look at screen');
+    c.look.title = canLook ? t('chat_look_tip', '') : t('chat_look_unavailable', '');
+    c.go.disabled = waiting || (!c.input.value.trim() && !lookArmed);
+    c.go.title = t('chat_send', 'Send');
+    c.go.setAttribute('aria-label', t('chat_send', 'Send'));
+    c.input.placeholder = t('chat_placeholder', 'Say something to Hagemi…');
+    c.clear.disabled = waiting || !chatState.messages.length;
+    c.dot.dataset.busy = String(waiting);
+  }
+  function renderChat() {
+    if (!chatBuilt) return;
+    const c = chatBuilt;
+    c.name.textContent = t('chat_title', 'Hagemi');
+    c.clear.title = t('chat_clear', 'Clear');
+    c.clear.setAttribute('aria-label', t('chat_clear', 'Clear'));
+    c.close.title = t('close', 'Close');
+    c.close.setAttribute('aria-label', t('close', 'Close'));
+    c.hint.textContent = t('chat_hint', '');
+    // The model that will answer, which changes by itself when one runs out.
+    const model = chatState.model || '';
+    c.model.textContent = `✦ ${model}`;
+    c.model.title = model;
+    c.model.style.display = model ? '' : 'none';
+    if (shownModel && model !== shownModel) { c.model.classList.remove('changed'); void c.model.offsetWidth; c.model.classList.add('changed'); }
+    shownModel = model;
+    const nearBottom = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40;
+    c.log.replaceChildren();
+    if (!chatState.messages.length && !capturing) {
+      const empty = make('div', 'chat-empty', c.log);
+      portrait(make('canvas', '', empty), 'happy', false);
+      make('div', '', empty).textContent = t('chat_empty', 'Ask me anything, big cat!');
+      const chips = make('div', 'chips', empty);
+      for (const [key, look] of [['chat_suggest_1', false], ['chat_suggest_2', false], ['chat_suggest_3', true]]) {
+        if (look && !canLook) continue;
+        button('chip', chips, t(key, ''), () => { c.input.value = t(key, ''); lookArmed = look; submitChat(); });
+      }
+    }
+    for (const message of chatState.messages) {
+      if (message.role === 'model' && message.switchedFrom) make('div', 'note', c.log).textContent = fillIn(t('chat_switched', '{from} is napping, so {to} answered'), { from: message.switchedFrom, to: message.model });
+      if (message.role === 'error') { make('div', 'msg oops', c.log).textContent = `🙀 ${t(message.key, message.key)}`; continue; }
+      const bubbleEl = make('div', `msg ${message.role === 'user' ? 'you' : 'her'}`, c.log);
+      if (message.text) bubbleEl.append(message.text);
+      if (message.look) {
+        if (message.text) bubbleEl.append(document.createElement('br'));
+        make('span', 'badge', bubbleEl).textContent = t('chat_screen_badge', '📷 Screen attached');
+      }
+    }
+    if (chatState.busy || capturing) {
+      const typing = make('div', 'typing', c.log);
+      for (let i = 0; i < 3; i++) make('span', '', typing);
+      make('em', '', typing).textContent = capturing ? t('chat_peeking', 'Peeking at your screen…') : t('chat_thinking', 'Thinking…');
+    }
+    if (nearBottom || chatState.busy) c.log.scrollTop = c.log.scrollHeight;
+    renderChatControls();
+  }
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+  async function submitChat() {
+    const c = chatBuilt;
+    const text = c.input.value.trim(), look = lookArmed && canLook;
+    if (chatState.busy || capturing || (!text && !look)) return;
+    c.input.value = '';
+    c.input.style.height = 'auto';
+    lookArmed = false;
+    if (!look) { send({ type: 'chat_send', text }); return; }
+    capturing = true;
+    renderChat();
+    try {
+      if (desk) {
+        // The desktop window fades itself out of the picture.
+        const shot = await desk.capture().catch(() => null);
+        send({ type: 'chat_send', text, image: shot?.data || null, look: true });
+      } else if (home === 'window') {
+        // Over the app window the sidecar takes the picture; she steps out of it first.
+        host.style.visibility = 'hidden';
+        await nextFrame();
+        await nextFrame();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        captureTimer = setTimeout(captured, 4000);
+        send({ type: 'chat_send', text, look: true });
+        return;
+      } else {
+        send({ type: 'chat_send', text, look: true });
+      }
+    } finally {
+      if (home !== 'window') { capturing = false; renderChat(); }
+    }
+  }
+  let captureTimer = 0;
+  function captured() {
+    clearTimeout(captureTimer);
+    host.style.visibility = '';
+    if (capturing) { capturing = false; renderChat(); }
+  }
+  function receiveChat(next) {
+    const wasBusy = chatState.busy;
+    chatState = { messages: [], busy: false, model: '', ...next };
+    if (chatState.busy && !wasBusy && !sulking && !dragging && !docked) animator.override('thinking', 90000);
+    if (!chatState.busy && wasBusy) {
+      animator.clearOverride('thinking');
+      const last = chatState.messages.at(-1);
+      if (last?.role === 'model') {
+        if (!sulking && !dragging && !docked) animator.override(HAGEMI.MOODS[last.mood] || 'happy', 2400);
+        animator.play('hop');
+        // Closed while she was thinking: she says it out loud instead.
+        if (!chatOpen() && !settings.muted) speechQueue.push({ text: Array.from(last.text).slice(0, 160).join(''), mood: last.mood, ai: true, queuedAt: performance.now() - 2000 });
+      } else if (last?.role === 'error') {
+        if (!sulking && !dragging && !docked) animator.override('oops', 2000);
+        animator.play('shiver');
+      }
+    }
+    renderChat();
+  }
+
+  // ---- Desktop window: mouse, focus and its tray --------------------------------------------
+  // Over the desktop the OS decides who gets the mouse. She catches it only over herself and her
+  // panels; with the menu or settings open she catches every click, so one outside closes them.
+  let interactive = false;
+  // A hidden stage is never hit, but her chat or settings may still be open while she hides.
+  function overHer(px, py) {
+    const element = root.elementFromPoint(px, py);
+    return !!element && element !== host && root.contains(element);
+  }
+  function syncDesktop() {
+    if (!desk) return;
+    const element = root.elementFromPoint(pointerX, pointerY);
+    // A window that stops catching the mouse never hears it leave, so the status panel closes here.
+    if (!dragging && (hoverTimer || hud.classList.contains('show')) && element !== hit && !(element && hud.contains(element))) { clearTimeout(hoverTimer); hoverTimer = 0; hideHud(); }
+    const want = !!dragging || menuOpen() || panelOpen() || overHer(pointerX, pointerY);
+    if (want !== interactive) { interactive = want; desk.setInteractive(want); }
+    const focus = chatOpen() || panelOpen();
+    if (focus !== syncDesktop.focus) { syncDesktop.focus = focus; desk.setFocus(focus); }
+  }
+  function trayLabels() {
+    desk?.setLabels({ show: t('tray_show'), hide: t('tray_hide'), chat: t('tray_chat'), settings: t('tray_settings'), display: t('tray_display'), pause: t('tray_pause') });
+  }
 
   function patch(change) {
     settings = { ...settings, ...change, ai: { ...settings.ai, ...change.ai } };
@@ -469,16 +853,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
   }
 
-  // Click-through: the hit box only catches the pointer over painted pixels.
-  function updateHitTest(event) {
-    if (dragging) return;
-    const originX = x - (STAGE.w / 2) * scale, originY = y - (STAGE.h / 2) * scale;
-    const artX = (event.clientX - originX) / scale, artY = (event.clientY - originY) / scale;
-    const over = rig.opaqueAt(current, artX, artY);
-    const value = over ? 'auto' : 'none';
-    if (hit.style.pointerEvents !== value) hit.style.pointerEvents = value;
-  }
-
   let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0;
   listen(hit, 'pointerdown', event => {
     if (event.button !== 0) return;
@@ -488,6 +862,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     dragging = { id: event.pointerId, startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
     closeBubble();
     hideHud();
+    syncDesktop();
   });
   listen(hit, 'pointermove', event => {
     if (!dragging || event.pointerId !== dragging.id) return;
@@ -533,6 +908,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         poked(inHead(startY));
       }
     }
+    syncDesktop();
   };
   listen(hit, 'pointerup', endDrag);
   listen(hit, 'pointercancel', endDrag);
@@ -553,33 +929,55 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (rub > 260) { rub = 120; petted(); }
   });
 
-  let pointerX = 0, pointerY = 0;
+  let pointerX = -1e4, pointerY = -1e4;
   listen(window, 'pointermove', event => {
     pointerX = event.clientX;
     pointerY = event.clientY;
     lastPointerAt = performance.now();
-    updateHitTest(event);
+    syncDesktop();
   }, { passive: true, capture: true });
+  // Over the desktop she sees the cursor wherever it is, through the window's own polling.
+  desk?.onCursor(point => {
+    if (point.x !== pointerX || point.y !== pointerY) lastPointerAt = performance.now();
+    pointerX = point.x;
+    pointerY = point.y;
+    systemIdleMs = Number.isFinite(point.idleMs) ? point.idleMs : systemIdleMs;
+    syncDesktop();
+  });
+  desk?.onCommand(name => {
+    if (name === 'chat') openChat();
+    else if (name === 'settings') openPanel();
+    else if (name === 'pause') send({ type: 'desktop', action: 'pause' });
+  });
+  desk?.onDisplay(id => send({ type: 'settings', patch: { desktopDisplay: id } }));
   // Only the time of the keystroke is ever used; the key itself is never read.
   listen(window, 'keydown', () => { lastKeyAt = performance.now(); }, { passive: true, capture: true });
-  listen(window, 'resize', () => { applySize(); settle(); }, { passive: true });
+  listen(window, 'resize', () => { applySize(); settle(); if (chatOpen()) placeChat(); }, { passive: true });
 
   // Tell the sidecar when nobody is looking, so she does not spend tokens on an empty room.
-  const presence = () => send({ type: 'presence', visible: !document.hidden, focused: document.hasFocus(), idleMs: Math.round(performance.now() - Math.max(lastPointerAt, lastKeyAt)), language: navigator.language });
+  // In the side pane she is a frame of the app and cannot see focus or typing anywhere else, so
+  // she reports being in view and leaves idleness to the agents' activity. On the desktop she is
+  // always in view, and the system's own idle time says whether anyone is there.
+  const presence = () => send({
+    type: 'presence', visible: !document.hidden,
+    focused: home === 'pane' ? !document.hidden : home === 'desktop' ? !document.hidden : document.hasFocus(),
+    idleMs: home === 'pane' ? null : home === 'desktop' ? systemIdleMs : Math.round(performance.now() - Math.max(lastPointerAt, lastKeyAt)),
+    language: navigator.language,
+  });
   listen(document, 'visibilitychange', presence);
   listen(window, 'focus', presence);
   listen(window, 'blur', presence);
   const presenceTimer = setInterval(presence, 15000);
 
   // ---- Frame loop -----------------------------------------------------------------------
-  let lastFrame = performance.now(), t = rand(0, 100), raf = 0;
+  let lastFrame = performance.now(), clock = rand(0, 100), raf = 0;
   let saveTimer = 0, savedAt = { x: -1, y: -1 }, lastMessageAt = performance.now();
 
   function savePosition() {
     savedAt = { x, y };
     anchor = { x: x / viewW(), y: y / viewH() };
-    settings.position = docked ? { ...anchor, dock: docked } : anchor;
-    send({ type: 'settings', patch: { position: settings.position } });
+    settings[positionKey] = docked ? { ...anchor, dock: docked } : anchor;
+    send({ type: 'settings', patch: { [positionKey]: settings[positionKey] } });
   }
 
   function frame(now) {
@@ -591,7 +989,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (now - lastFrame < 1000 / fpsCap - 2) return;
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
-    t += dt;
+    clock += dt;
     if (!anchor) settle();
 
     if (dragging && dragging.moved) {
@@ -649,7 +1047,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       animator.override(dockState, 1200);
     }
 
-    const frameData = animator.update(dt, t, { vx, vy });
+    const frameData = animator.update(dt, clock, { vx, vy });
     const { P } = frameData;
     usePose(frameData.poseName);
 
@@ -671,12 +1069,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
       fade = Math.min(1, (now - fadeStart) / FADE_MS);
       if (fade >= 1) previous = null;
     }
-    rig.draw(current, previous, fade, P, t, frameData.blink, pixelRatio, scale);
-    fx.draw(dt, t, scale * pixelRatio, MARGIN * scale * pixelRatio, { shiftX: P.shiftX, shiftY: P.shiftY, bob: P.bob, sleeping: frameData.sleeping });
+    rig.draw(current, previous, fade, P, clock, frameData.blink, pixelRatio, scale);
+    fx.draw(dt, clock, scale * pixelRatio, MARGIN * scale * pixelRatio, { shiftX: P.shiftX, shiftY: P.shiftY, bob: P.bob, sleeping: frameData.sleeping });
 
     stepSpeech(dt, now);
     if (speech) placeBubble();
     if (hud.classList.contains('show')) placeHud();
+    // She moves under a still cursor too: the window must start or stop catching the mouse.
+    if (desk && (lively || dragging)) syncDesktop();
 
     // Sidecar gone: say goodbye instead of haunting the window.
     if (!options.standalone && now - lastMessageAt > 90000 && !leaving) leave();
@@ -688,6 +1088,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     leaving = performance.now() + 1250;
     closeBubble();
     hideHud();
+    closeChat();
+    closeMenu();
+    closePanel();
     animator.override('bye', 1400);
     animator.play('leave');
   }
@@ -698,10 +1101,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
     cancelAnimationFrame(raf);
     clearInterval(presenceTimer);
     clearTimeout(hoverTimer);
+    clearTimeout(captureTimer);
     abort.abort();
     rig.destroy();
     fx.clear();
     host.remove();
+    if (desk) { desk.setInteractive(false); desk.setFocus(false); }
   }
 
   function receive(message) {
@@ -713,13 +1118,16 @@ HAGEMI.boot = async function boot(send, options = {}) {
         applySize();
         placeInitial();
         applyVisibility();
+        trayLabels();
         break;
       case 'settings':
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
-        if (panel.classList.contains('show')) { const scroll = panel.scrollTop; openPanel(); panel.scrollTop = scroll; }
+        if (panelOpen()) { const scroll = panel.scrollTop; openPanel(); panel.scrollTop = scroll; }
+        if (chatOpen()) renderChat();
         applySize();
         applyVisibility();
+        trayLabels();
         break;
       case 'art':
         receiveArt(message.name, message.data);
@@ -727,6 +1135,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'update':
         updateState = message.update || updateState;
         renderUpdate();
+        break;
+      case 'desktop':
+        desktopState = message.desktop || desktopState;
+        renderDesktop();
+        break;
+      case 'chat':
+        receiveChat(message.chat || {});
+        break;
+      case 'captured':
+        captured();
+        break;
+      case 'command':
+        if (message.name === 'chat') openChat();
+        else if (message.name === 'settings') openPanel();
         break;
       case 'facts':
         if (!sulking) animator.setState(message.state);
@@ -760,13 +1182,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
 
   document.documentElement.appendChild(host);
-  hit.style.pointerEvents = 'none';
   applySize();
   placeInitial();
   usePose('idle');
   preloadClones();
   raf = requestAnimationFrame(frame);
   presence();
-  send({ type: 'ready' });
-  return { receive, dispose, animator, get position() { return { x, y }; } };
+  send({ type: 'ready', host: home });
+  return { receive, dispose, animator, openChat, openPanel, get position() { return { x, y }; } };
 };

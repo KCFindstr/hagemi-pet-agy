@@ -10,7 +10,7 @@ function harness(overrides = {}) {
     call: async (method, body) => {
       if (method === 'GetCascadeModelConfigData') return { clientModelConfigs: [
         { label: 'Gemini 3.8 Flash (High)', modelOrAlias: { model: 'MODEL_HIGH' }, quotaInfo: { remainingFraction: 1 } },
-        { label: 'Gemini 3.8 Flash (Low)', modelOrAlias: { model: 'MODEL_LOW' }, quotaInfo: { remainingFraction: overrides.modelQuota ?? 1 } },
+        { label: 'Gemini 4 Hydrogen (Low)', modelOrAlias: { model: 'MODEL_LOW' }, quotaInfo: { remainingFraction: overrides.modelQuota ?? 1 } },
         { label: 'Claude Opus 5.5 (Low)', modelOrAlias: { model: 'MODEL_CLAUDE' }, quotaInfo: { remainingFraction: 1 } },
       ] };
       calls.push({ method, body });
@@ -38,7 +38,7 @@ test('a salient moment gets a model comment with the chosen model', async () => 
   assert.equal(result.text, 'Extremely well done, nya.');
   assert.equal(result.mood, 'smug');
   assert.equal(said.length, 1);
-  assert.equal(modelCalls(calls)[0].body.model, 'MODEL_LOW', 'defaults to Gemini 3.8 Flash (Low)');
+  assert.equal(modelCalls(calls)[0].body.model, 'MODEL_LOW', 'defaults to Gemini 4 Hydrogen (Low)');
 });
 
 test('small moments never spend tokens', async () => {

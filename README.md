@@ -53,10 +53,10 @@ A chibi Gemini catgirl who lives in your [Antigravity](https://antigravity.googl
 </td>
 </tr>
 <tr>
-<td width="300" align="center"><img src="docs/media/status.webp" width="230" alt="Status panel with quota and agents"></td>
+<td width="300" align="center"><img src="docs/media/status.webp" width="230" alt="Status panel with quota, the current chat and agents"></td>
 <td>
 
-**Hover over her** to see how much quota is left, when it resets, and how many agents are running.
+**Hover over her** to see how much quota is left and when it resets, then the chat you are in: how full its context is, how fast the model is writing, how long it takes to start, and how many steps this turn has taken. Below that, how many agents are running.
 
 </td>
 </tr>
@@ -111,6 +111,18 @@ She follows Antigravity's language by default, or you can pick one.
 </tr>
 </table>
 
+## Chat with her
+
+<p align="center"><img src="docs/media/chat.webp" width="400" alt="Chatting with her in the chat window"></p>
+
+Right-click her and choose **💬 Chat with Hagemi…**. Ask about your quota, your agents, or nothing in particular. She remembers the last 20 messages until you clear the chat. While she thinks she strikes a thinking pose, and she hops when she answers.
+
+- **It uses your Antigravity models,** so there is no API key. She starts with the model you picked for AI comments. If it is out of quota, rate-limited or overloaded, she switches to another one by herself and tells you who answered.
+- **📷 Look at screen** sends her a picture of your screen with the next message. It works when she floats on your desktop or over the app window. From inside the side pane she cannot see out.
+- **Enter** sends, **Shift+Enter** starts a new line and **Esc** closes. Clicking elsewhere leaves the chat open, so you can read code while you talk.
+
+Chat messages count toward your normal quota, like any other request. Her AI comment limits do not apply to chat, since you choose when to send.
+
 ## Install
 
 You need the Antigravity **desktop app**. She does not appear in the CLI, the IDE extensions or the Remote Control web client.
@@ -121,7 +133,7 @@ Install her with the Antigravity CLI:
 agy plugin install https://github.com/KCFindstr/hagemi-pet-agy
 ```
 
-She appears in the bottom right within about 30 seconds. If she does not, restart Antigravity once.
+She lives in a side pane. To open it, choose **Extensions → Hagemi** from the **⋯** menu in the title bar, or from the **+** menu beside the side pane's tabs. She is listed within about 30 seconds of installing. If she is not, restart Antigravity once.
 
 To remove her, turn her off first, then uninstall:
 
@@ -135,13 +147,50 @@ agy plugin uninstall hagemi-pet-agy
 
 Her settings are kept in case she comes back.
 
+### She vanished after Antigravity updated?
+
+Copies installed before this fix cannot get into Antigravity 2.33 or later, so they cannot show you their update card either. Reinstall her once, and from then on she updates herself:
+
+```bash
+agy plugin disable hagemi-pet-agy
+```
+
+```bash
+agy plugin uninstall hagemi-pet-agy
+```
+
+```bash
+agy plugin install https://github.com/KCFindstr/hagemi-pet-agy
+```
+
+Her settings are kept.
+
+### Let her float on your desktop
+
+She can leave the pane and float anywhere on your desktop, over every app, in her own see-through window. Right-click her and choose **🪟 Float on the desktop…**, then **✨ Set up floating pet** in the card that opens. The one-time download is about 110 MB. It is the official [Electron](https://www.electronjs.org) build, checked against its published checksum, and it goes into her data folder, never into the plugin or your projects. The card also shows a command you can run yourself instead.
+
+- Clicks go through to whatever is under the window, except on her and her panels.
+- **Ctrl+Alt+H** (**⌃⌥H** on macOS) shows or hides her. If another app already uses it, she takes **Ctrl+Alt+Shift+H** instead, and her settings show which. Her tray icon can also move her to another display.
+- While she floats, the side pane shows a small card to chat, open settings or call her back. **Back to the side pane** in her menu does the same.
+- She closes with Antigravity, and comes back with it.
+
+### Let her float over the whole window
+
+Up to version 2.32, Antigravity opened a local debugging port, and she used it to float anywhere in the window. From 2.33 that port is off unless you start the app with `--remote-debugging-port=0`. When it is on, she leaves the pane and floats over the window again by herself:
+
+- **Windows:** add ` --remote-debugging-port=0` to the end of **Target** in your Antigravity shortcut's properties.
+- **macOS:** `open -a Antigravity --args --remote-debugging-port=0`
+- **Linux:** `antigravity --remote-debugging-port=0`
+
+This is optional, and it has a cost: while the port is open, any program on your computer can control the Antigravity window, including your signed-in session. That is why Antigravity turned it off. Only do it on a computer you trust.
+
 ## AI comments
 
 Most of what she says is written by hand. For bigger moments, like a finished job, a failure or a quota change, she can ask a model for a fresh comment instead, marked with ✦. It uses your Antigravity account and counts toward your normal quota, so there is no API key to set up.
 
 The defaults are generous but capped:
 
-- **Model:** Gemini 3.8 Flash (Low), the cheapest. You can pick any model in your list.
+- **Model:** Gemini 4 Hydrogen (Low). You can pick any model in your list.
 - **How often:** at most one comment every 2 minutes, 30 an hour and 300 a day.
 - **Token budget:** 200,000 a day (estimated, including prompts and replies).
 - **When:** only while the Antigravity window is in front, and never once that model's quota is below 10%.
@@ -165,9 +214,9 @@ Right-click her for quick options, or choose **Settings…** for everything: lan
 
 **Quota hover delay** controls how long you hover before the quota overlay opens: 0–10,000 ms, with a default of 650 ms. Set it to **0** to open instantly.
 
-**🐾 Check for updates…** in her right-click menu opens the update card. She checks GitHub on startup and every 6 hours by default; turn off **Check for updates every 6 hours** for manual checks only. When a newer commit on `main` is ready, choose **✨ Update me!** She fetches that exact commit and briefly restarts, keeping your settings and AI tally. Background checks never install anything.
+**She keeps herself up to date.** She looks for a new GitHub release on startup and every 6 hours, installs it, and briefly restarts, keeping your settings and AI tally. Then she tells you which version she is now. To choose the moment yourself, turn off **Install new releases by myself**: **🐾 Check for updates…** in her right-click menu opens the update card, and **✨ Update me!** installs. Turn off **Check for updates every 6 hours** to check only by hand.
 
-Updates use commit hashes, so a change is detected even without a version bump or GitHub Release. In-app installation needs a GitHub-installed copy and Git on your PATH. Local edits and separate local commits are protected; development checkouts and copies installed with `npm run install:local` should be updated manually.
+Updating herself needs a GitHub-installed copy and Git on your PATH. Local edits and separate local commits are protected; development checkouts and copies installed with `npm run install:local` should be updated manually.
 
 <p align="center">
 <img src="docs/media/menu.webp" width="250" alt="Right-click menu">&nbsp;&nbsp;&nbsp;
@@ -176,8 +225,9 @@ Updates use commit hashes, so a change is detected even without a version bump o
 
 ## Good to know
 
-- This version lives in the desktop app. She keeps watching on your computer while you use Remote Control, but showing her in its web client would need a separate browser companion. See the [compatibility findings](docs/DEVELOPMENT.md#remote-control).
+- She lives in the desktop app. She keeps watching on your computer while you use Remote Control, but showing her in its web client would need a separate browser companion. See the [compatibility findings](docs/DEVELOPMENT.md#remote-control).
 - She watches from the side, so she never slows your agents down.
+- On the desktop she has her own window and keeps about the memory of one browser tab. Call her back to the pane to free it.
 - She relies on parts of Antigravity that are not officially documented, so an Antigravity update could stop her from appearing or reacting. Nothing else in the app depends on her.
 - Tested on Windows. macOS and Linux should work but have not been tried yet.
 

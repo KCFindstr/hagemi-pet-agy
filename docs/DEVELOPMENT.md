@@ -6,28 +6,53 @@ Notes for anyone who wants to change her. For what she does and how to install h
 
 ```
 Antigravity
-├── language server ──┐  session list, quota, model list, one-line completions
+├── language server ──┐  session list, quota, model list, model-call timings, one-line completions
 ├── brain/*/transcript.jsonl ──┤  tool activity (read from the side)
 │                      ▼
-│              sidecars/pet/main.mjs   monitor → director → brain
-│                      │
-│                      ▼  Chrome DevTools Protocol, isolated world
+│              sidecars/pet/main.mjs   monitor → director → brain, stats
+│                 │                │
+│                 │                ▼  HTTP: long polls and posts (lib/panel.mjs)
+│                 │         side pane ── sidecar web view ── the same renderer
+│                 │         desktop ── Electron window (desktop/) ── the same renderer
+│                 ▼  Chrome DevTools Protocol, isolated world (only with --remote-debugging-port)
 └── app window ── closed shadow DOM ── WebGL mesh rig + canvas particles + bubble
 ```
 
 - **Rendering:** each pose is one texture on a dense mesh. Soft weights derived from per-pose landmarks bend hair, ears, head and legs, with springs for follow-through and a head-turn parallax. The tail is cut along its ink into its own layer, so swishing it never drags the hair beside it, and what it was covering is painted in with [LaMa](https://huggingface.co/Carve/LaMa-ONNX), then refined with [Animagine XL 4.0](https://huggingface.co/cagliostrolab/animagine-xl-4.0) on most poses. Gems keep their own outlines when the tail moves. Blinks are painted patches warped through the same mesh, and pose changes are short crossfades.
 - **Behavior:** the sidecar polls every 2 seconds while agents run and every 4 seconds otherwise, and only reads the new bytes of active transcripts. She pauses rendering while the window is hidden.
-- **Isolation:** the pet runs in an isolated world inside a closed shadow root, so she cannot touch the app's JavaScript or styles, and it is removed cleanly when the sidecar stops.
+- **Hit-testing:** each pose carries a simplified outline of her silhouette (`HAGEMI.silhouette` in `renderer/rig.js`), used as the hit box's `clip-path`. The browser does the hit-testing, so clicks on her work even over a plugin's cross-origin iframe, and clicks beside her fall through.
+- **Isolation:** floating, the pet runs in an isolated world inside a closed shadow root, so she cannot touch the app's JavaScript or styles, and it is removed cleanly when the sidecar stops. In the side pane she has a page of her own.
 
-### Why not plugin hooks or a side panel?
+### Where she lives
 
-Antigravity documents hooks and sidecars, but no way for a plugin to draw over the app, and hooks run a process inside the agent loop for every tool call. So this plugin:
+Antigravity documents hooks and sidecars, but no way for a plugin to draw over the app, and hooks run a process inside the agent loop for every tool call. So this plugin reads activity from the side, so it can never slow your agent down, and uses undocumented local APIs: `GetAllCascadeTrajectories`, `RetrieveUserQuotaSummary`, `GetCascadeTrajectoryGeneratorMetadata`, `GetModelResponse` and others.
 
-- reads activity from the side, so it can never slow your agent down;
-- enters the window over the DevTools port the app already opens for itself, without patching any app files;
-- uses undocumented local APIs: `GetAllCascadeTrajectories`, `RetrieveUserQuotaSummary`, `GetModelResponse` and others.
+She can show up in three places, and the sidecar picks one by itself:
 
-**An Antigravity update could break any of this.** Nothing else in the app depends on it, so the failure mode is that she stops appearing or stops reacting. Tested on Antigravity 2.28.2 on Windows. The macOS and Linux paths are implemented but have not been tried on a real machine.
+- **The side pane** (default). The sidecar declares a web view (`has_web_ui`, entrypoint `SIDECAR_UI_ENTRYPOINT_AUX_PANE` in `sidecar.json`), the documented way for a plugin to show UI. The host frames `lib/panel.mjs`'s page through a gateway that checks a token on every request, so the page copies the token from its own address onto each request. The same renderer runs there, with `embedded: true`; messages travel as long polls and posts instead of the DevTools binding, because ordinary requests are all the gateway is known to pass. The page also loads the host's sidecar `preload.js`, for theme colours and app shortcuts. A frame cannot see focus or typing elsewhere in the app, so in the pane she reports being in view and naps on the agents' idleness alone.
+- **Floating over the window**, when the window's DevTools port is open. Up to 2.32 Antigravity opened that port for its own browser tools and recorded it in `DevToolsActivePort`. From 2.33 it opens it only when started with `--remote-debugging-port`, and deletes a stale `DevToolsActivePort` otherwise. While she floats, the pane shows a note instead of a second pet, and reloads into her when the port goes away. The pane and the window remember separate spots (`panelPosition` and `position`).
+- **Floating on the desktop**, when the user turned it on (`desktopFloat`, the default) and Electron is set up. Electron is not part of the plugin: `scripts/setup-desktop.mjs`, or the settings card through `lib/electron-setup.mjs`, downloads the version pinned in `desktop/package.json` from GitHub (npmmirror as a fallback, `ELECTRON_MIRROR` to override), checks it against `SHASUMS256.txt`, and unpacks it into `<dataDir>/desktop-runtime`. `lib/desktop-pet.mjs` starts `desktop/main.mjs` with the panel server's port and token, and it loads the same page as the pane with `?host=desktop`. The window is transparent, covers the work area, never takes focus unless chat or settings is open, and ignores the mouse. The renderer asks it to catch the mouse only while the cursor is over her (`root.elementFromPoint`) or a menu is open, so clicks fall through everywhere else. The window watches the sidecar's process and exits with it; three crashes within two minutes send her back to the pane. While she floats, CDP floating pauses and the pane shows a card with chat, settings and come-back buttons. The spot is `desktopPosition`, and the display `desktopDisplay`.
+
+**An Antigravity update could break any of this.** Nothing else in the app depends on it, so the failure mode is that she stops appearing or stops reacting. Tested on Windows. Against Antigravity 2.33.0, the pane page was served outside the app with live data from the running app's language server, and the floating path was run against a stand-in page in Edge with a debugging port. Her pane has not yet been checked inside the app itself. The macOS and Linux paths are implemented but have not been tried on a real machine.
+
+### Status panel figures
+
+Hovering shows quota, then the conversation in view: the running one, or else the one you last opened or changed. Its figures come from `GetCascadeTrajectoryGeneratorMetadata`, one entry per model call. Each entry repeats the whole system prompt, so `lib/stats.mjs` never reads the record from the start: it finds the end by asking past the step count (an empty answer costs about a millisecond), then fetches only new entries with `generatorMetadataOffset`, and only after the step count moves. It keeps a few numbers from the last 12 calls.
+
+- **Context:** `estimatedTokensUsed` over `maxContextTokens` of the latest call. The meter warms from violet to orange at 75% and red at 90%.
+- **tok/s:** all output tokens over streaming time, across the last 8 calls that streamed for at least a second. Thinking streams in the same window, so it counts. A reply that is only a tool call arrives in one burst and would read as thousands of tokens a second, so those are left out.
+- **1st token:** median `timeToFirstToken` of the last 8 calls, since a single slow start is common.
+- **steps:** steps since your last message in that conversation.
+
+The agents row adds how long the longest turn has run, once it passes a minute. The "big context" reaction now counts cached input too: a transcript's `input_tokens` is only the part the cache missed.
+
+### Chat
+
+`lib/chat.mjs` keeps the last 20 messages in memory and sends them to `GetModelResponse` as one `prompt`, the shape her comments already use, after a system part with her persona and a few live facts (time, agents, quota, and the chat title unless _What she can see_ is minimal). A server may drop request fields it does not know without an error, so a screenshot is sent inline (`media`) only to a model that first named the colour of a small red test square; that probe runs once per model per run, and its result is logged. Otherwise the look goes to `agy -p` in plan mode, with the image in a temporary folder. Models are tried in order: the one selected for AI comments, then other Gemini models with quota left. A 429 rests a model for 10 minutes, a 5xx or timeout for 2, a 404 for 6 hours; 400, 401 and 403 fail at once. When every model is resting, the one that wakes soonest is tried anyway. Screenshots come from Electron's `desktopCapturer` on the desktop (her window fades out first) or `Page.captureScreenshot` over the app window; the pane cannot take one. The sidecar ignores the conversation `agy` creates while it looks, by its id and by anything new until one poll after the look.
+
+### Compaction
+
+`/compact` in a user message, or a checkpoint step, makes her squish up (`REACTIONS.compact`, urgent). Each turn reacts once. A conversation that compacts and goes idle between two polls is caught by a quick read of its newest steps, and a turn that only compacted skips the finished-turn reaction.
 
 ### Remote Control
 
@@ -66,7 +91,15 @@ npm test
 npm run preview
 ```
 
-`preview` opens a rehearsal stage at http://127.0.0.1:7891 with a button for every state, gesture and line, so you do not need Antigravity. `npm run dev` runs the sidecar against a running app without installing anything, with verbose logs.
+`preview` opens a rehearsal stage at http://127.0.0.1:7891 with a button for every state, gesture and line, so you do not need Antigravity. Its **Chat** and **Desktop** groups fake replies, errors and every setup state without calling a model or downloading anything. `npm run dev` runs the sidecar against a running app without installing anything, with verbose logs, and serves her side pane page at http://127.0.0.1:7892 so you can open it in any browser.
+
+To try the desktop window in dev mode, set Electron up in the dev data folder once (about 110 MB, git-ignored), then run `npm run dev`:
+
+```bash
+node scripts/setup-desktop.mjs --dir .dev-data/desktop-runtime
+```
+
+`HAGEMI_ELECTRON` may point at any other `electron` executable, and `npm install` inside `desktop/` works too. `npm run install:local` never copies `desktop/node_modules`.
 
 The README animations and screenshots are recorded from that stage, never from the real app, so only made-up data is on screen. Rerun them after changing art or lines. This needs Edge or Chrome, and Python with Pillow:
 
@@ -106,9 +139,11 @@ npm run build:under -- --import results.zip --variant s050_a
 
 ## Source updates
 
-The pet's update card uses GitHub's public commits and compare APIs to check `KCFindstr/hagemi-pet-agy` on `main`. GitHub Releases and version bumps are optional: the installed Git commit is the identity, while `plugin.json` supplies the display version. Checks run after 15 seconds and every 6 hours when `autoCheckUpdates` is enabled. Manual checks work with that setting off. GitHub receives only public repository/commit requests, without app credentials or chat data.
+Updates come from GitHub Releases of `KCFindstr/hagemi-pet-agy`. The updater asks for the latest release (drafts and pre-releases never count), resolves its tag to a commit, and compares that with the installed commit, so a copy that is already newer than the release is current. Before the first release there is nothing to offer. Checks run after 15 seconds and every 6 hours when `autoCheckUpdates` is enabled, and manual checks work with it off. GitHub receives only public repository, release and commit requests, without app credentials or chat data.
 
-Installing is always a button click. Only the installed checkout at `<geminiDir>/config/plugins/hagemi-pet-agy` can update itself; copied installs and development checkouts show guidance. The updater requires Git on PATH, refuses tracked or untracked local changes and divergent history, fetches the exact offered SHA from a fixed upstream URL, then uses `git merge --ff-only`. It rechecks local changes and ancestry after fetching. It never runs `reset --hard`, deletes the plugin, or touches the separate settings/budget directory. After success, the sidecar exits cleanly and `restart_policy: always` reloads its modules and renderer. This uses the existing sidecar restart mechanism rather than an undocumented plugin-update RPC.
+**To ship an update, publish a GitHub Release** whose tag (for example `v0.1.2`) points at a commit on `main`. Bump `plugin.json` first, since the tag is what the card shows and `plugin.json` is what she reports afterwards.
+
+A background check installs a new release by itself when `autoInstallUpdates` is on (the default); otherwise, and for checks you start, the card offers a ✨ button. After installing she restarts and says which version she updated to. Only the installed checkout at `<geminiDir>/config/plugins/hagemi-pet-agy` can update itself; copied installs and development checkouts show guidance. The updater requires Git on PATH, compares paths case-insensitively on Windows, unshallows a shallow clone only when the release commit is not already known, treats a commit GitHub no longer has as diverged, refuses tracked or untracked local changes and divergent history, fetches the exact offered SHA from a fixed upstream URL, then uses `git merge --ff-only`. It rechecks local changes and ancestry after fetching. It never runs `reset --hard`, deletes the plugin, or touches the separate settings/budget directory. After success, the sidecar exits cleanly and `restart_policy: always` reloads its modules and renderer. This uses the existing sidecar restart mechanism rather than an undocumented plugin-update RPC.
 
 `npm run preview` includes simulated **Updates** states and check/install buttons; they never update files. `test/updater.test.mjs` uses temporary Git repositories to verify real fast-forwards, concurrent requests, preservation of local work, failure handling and restart requests.
 
@@ -118,7 +153,7 @@ A model call has to pass every check below. Small moments stay scripted and free
 
 | Limit | Default | Setting |
 | --- | --- | --- |
-| Model | `Gemini 3.8 Flash (Low)`, the cheapest variant | any model in your list |
+| Model | `Gemini 4 Hydrogen (Low)` | any model in your list |
 | Which moments | finished turns, failures, subagents, quota changes, late nights and more, scaled by chattiness | chattiness |
 | Minimum gap between calls | 2 minutes | yes |
 | Calls per hour / per day | 30 / 300 | yes |

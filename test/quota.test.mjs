@@ -42,7 +42,7 @@ test('status rows say whose quota they show', () => {
   const strings = { hud_5h: '5h fish', hud_weekly: 'Weekly fish' };
   const rows = quotaRows(bucketsForModel(parseQuota(response(), NOW), 'Claude Opus 5.5 (Medium)'), strings, 'en', NOW);
   assert.deepEqual(rows, [
-    { label: 'Claude and GPT models', value: '' },
+    { kind: 'head', label: 'Claude and GPT models' },
     { label: '5h fish', level: 0.05, value: '5% · 1h' },
   ]);
 });

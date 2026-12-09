@@ -12,7 +12,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = 'hagemi-pet-agy', SIDECAR = `${NAME}/pet`;
 const CONFIG_DIR = join(homedir(), '.gemini', 'config');
 const TARGET = join(CONFIG_DIR, 'plugins', NAME);
-const PAYLOAD = ['plugin.json', 'README.md', 'README.zh-CN.md', 'LICENSE', 'NOTICE.md', 'assets', 'sidecars'];
+const PAYLOAD = ['plugin.json', 'README.md', 'README.zh-CN.md', 'LICENSE', 'NOTICE.md', 'assets', 'sidecars', 'desktop', 'scripts'];
 const uninstall = process.argv.includes('--uninstall');
 
 async function setEnabled(enabled) {
@@ -70,10 +70,11 @@ if (existsSync(TARGET)) {
 }
 mkdirSync(TARGET, { recursive: true });
 for (const item of PAYLOAD) {
-  if (existsSync(join(ROOT, item))) cpSync(join(ROOT, item), join(TARGET, item), { recursive: true });
+  // A developer's own Electron from npm stays behind: the plugin downloads its own into her data folder.
+  if (existsSync(join(ROOT, item))) cpSync(join(ROOT, item), join(TARGET, item), { recursive: true, filter: source => !/[\\/]node_modules([\\/]|$)/.test(source) });
 }
 const via = await setEnabled(true);
 console.log(`Installed to ${TARGET} and enabled through the ${via}.`);
 console.log(via === 'running app'
-  ? 'Hagemi should appear in the bottom right within about 30 seconds. If she does not, restart Antigravity once.'
-  : 'Hagemi appears in the bottom right the next time you open Antigravity.');
+  ? 'Within about 30 seconds, open her from the ⋯ menu: Extensions → Hagemi. If she is not listed, restart Antigravity once.'
+  : 'The next time you open Antigravity, open her from the ⋯ menu: Extensions → Hagemi.');

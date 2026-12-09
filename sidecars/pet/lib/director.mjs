@@ -36,7 +36,8 @@ export const REACTIONS = {
   busy: { salience: 0.34, cooldownMin: 20, ai: true, react: { gesture: 'earFlick' } },
   swamped: { salience: 0.6, cooldownMin: 15, ai: true, react: { gesture: 'shiver', burst: 'sweat' } },
   context_big: { salience: 0.5, cooldownMin: 45, ai: true, react: { state: 'oops', ms: 2000, gesture: 'flop' } },
-  compact: { salience: 0.25, cooldownMin: 15, react: { gesture: 'squish' } },
+  // She hops on the suitcase for the whole squeeze, even when a tool call or the end of the turn follows at once.
+  compact: { salience: 0.55, cooldownMin: 3, urgent: true, react: { state: 'compacting', ms: 5500, gesture: 'squish' } },
   drawing: { salience: 0.45, cooldownMin: 15, ai: true, react: { gesture: 'tailSwish', burst: 'sparkles' } },
   model_rival_claude: { salience: 0.55, cooldownMin: 180, ai: true, react: { state: 'puffed', ms: 3000, gesture: 'shake' } },
   model_rival_gpt: { salience: 0.55, cooldownMin: 180, ai: true, react: { state: 'puffed', ms: 3000, gesture: 'shake' } },

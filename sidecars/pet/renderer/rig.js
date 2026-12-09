@@ -3,6 +3,52 @@
 // Coordinates are pose pixels; every pose stands on the same floor, aligned on her eyes.
 HAGEMI.STAGE = { w: 700, h: 640, cx: 350 };
 
+// Her outline as a CSS clip-path for the hit box, so the browser itself lets clicks through
+// everywhere else. Hit-testing used to follow the cursor through the page's pointermove, which a
+// cross-origin plugin iframe swallows, leaving her unclickable over one. Each band of rows spans
+// from her leftmost to her rightmost painted cell, padded a little, then each side is simplified.
+HAGEMI.silhouette = function silhouette(alpha, offsetX, { threshold = 40, pad = 2, band = 2, tolerance = 1.5 } = {}) {
+  const { grid, w, h, step } = alpha;
+  const spans = new Int16Array(h * 2).fill(-1);
+  for (let y = 0; y < h; y++) {
+    let left = -1, right = -1;
+    for (let x = 0; x < w; x++) if (grid[y * w + x] > threshold) { if (left < 0) left = x; right = x; }
+    spans[y * 2] = left;
+    spans[y * 2 + 1] = right;
+  }
+  const leftSide = [], rightSide = [];
+  for (let top = 0; top < h; top += band) {
+    let left = Infinity, right = -Infinity;
+    // Padding grows her outline downwards and upwards as well as sideways.
+    for (let y = Math.max(0, top - pad); y < Math.min(h, top + band + pad); y++) {
+      if (spans[y * 2] < 0) continue;
+      left = Math.min(left, spans[y * 2]);
+      right = Math.max(right, spans[y * 2 + 1]);
+    }
+    if (left > right) continue;
+    const x0 = Math.max(0, left - pad), x1 = Math.min(w, right + 1 + pad), y1 = Math.min(h, top + band);
+    leftSide.push([x0, top], [x0, y1]);
+    rightSide.push([x1, top], [x1, y1]);
+  }
+  if (!leftSide.length) return 'polygon(0 0, 0 0, 0 0)';
+  // Douglas-Peucker: keeps the corners that matter and drops the staircase in between.
+  const simplify = points => {
+    if (points.length < 3) return points;
+    const [ax, ay] = points[0], [bx, by] = points[points.length - 1];
+    const length = Math.hypot(bx - ax, by - ay) || 1;
+    let far = 0, at = 0;
+    for (let i = 1; i < points.length - 1; i++) {
+      const distance = Math.abs((by - ay) * points[i][0] - (bx - ax) * points[i][1] + bx * ay - by * ax) / length;
+      if (distance > far) { far = distance; at = i; }
+    }
+    if (far <= tolerance) return [points[0], points[points.length - 1]];
+    return [...simplify(points.slice(0, at + 1)).slice(0, -1), ...simplify(points.slice(at))];
+  };
+  const outline = [...simplify(leftSide), ...simplify(rightSide.reverse())];
+  const { STAGE } = HAGEMI, round = value => Math.round(value * 100) / 100;
+  return `polygon(${outline.map(([x, y]) => `${round(((x * step + offsetX) / STAGE.w) * 100)}% ${round(((y * step) / STAGE.h) * 100)}%`).join(', ')})`;
+};
+
 HAGEMI.createRig = function createRig(canvas, onLost) {
   const { clamp, smooth, gauss } = HAGEMI.util;
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: 'low-power' });
@@ -226,7 +272,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     const L = landmarksFor(info, width, height);
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
-    return { name, width, height, offsetX, alpha, rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
+    return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
   }
 
   // Everything else about her is measured from the eyes.

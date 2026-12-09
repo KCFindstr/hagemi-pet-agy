@@ -1,9 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-- Added a bilingual 🐾 Check for updates card and right-click shortcut. Optional startup/6-hour checks detect new commits on `main` without requiring GitHub Releases or version bumps.
-- Click ✨ Update me! to fast-forward a clean GitHub-installed copy and restart Hagemi, preserving settings and AI usage. Local edits, custom commits and development copies are protected.
+- She can float on your desktop, over every app, in her own transparent window. Choose **Float on the desktop** from her menu or settings; a one-time download (about 110 MB) goes into her data folder, never into the plugin. The side pane shows a little card while she is out, and **Ctrl+Alt+H** (⌃⌥H on macOS) shows or hides her. Clicks pass through everywhere except on her.
+- Chat with her: **Chat with Hagemi…** in her menu opens a chat window that remembers the last 20 messages. It uses your Antigravity models and switches by itself when one runs out or is overloaded, telling you which one answered. **📷 Look at screen** lets her see your screen on the desktop or over the app window.
+- Fixed: compacting a conversation, by `/compact` or automatically, often showed no reaction, or a finished-turn reaction instead. She now squishes up for it every time, even when it starts and ends between two checks.
+- Fixed: clicks on her did nothing where a plugin's own panel lay underneath. She now catches clicks along her exact outline.
+- The right-click menu is tidier: chat first, language and size as one-tap pills, and icons for every item.
+- Fixed: updating failed on shallow Git clones, and on Windows when the plugin path's letter case differed. A copy whose commit GitHub no longer knows is now reported as diverged instead of failing.
+- AI comments now default to Gemini 4 Hydrogen (Low), since Gemini 3.8 Flash is gone. Anyone still on the old default moves over by themselves; a model you picked yourself stays.
+- Fixed: the "updated to vX" greeting could be lost if she restarted before saying it, and **Check for updates** in the menu did nothing after a failed check.
+- Fixed: she vanished in Antigravity 2.33, which stopped opening the debugging port she used to get into the window. She now lives in a side pane: choose **Extensions → Hagemi** from the ⋯ menu. Start Antigravity with `--remote-debugging-port=0` and she floats over the whole window again by herself; the README explains the risk. Copies installed before this fix need one reinstall.
+- Her status panel now also covers the chat you are in: how full its context is, tokens per second, time to first token and steps this turn. The agents row says how long they have been running. It stays compact: a heading, one meter and a row of three figures.
+- She keeps herself up to date from GitHub Releases. New releases install in the background, and she tells you which version she is after restarting. Turn off **Install new releases by myself** to choose when; the bilingual 🐾 Check for updates card and right-click shortcut still work.
+- Updates fast-forward a clean GitHub-installed copy and restart Hagemi, preserving settings and AI usage. Local edits, custom commits and development copies are protected.
+- Fixed: the reaction to a huge context almost never played, because it ignored cached input.
+- Her settings panel and menu fit in narrow panes.
 - Fixed: she looked blurry, most of all at 100% display scale. Her line art is now 30–50% crisper, and she stays sharp after the app moves to a screen with a different scale.
 
 ## 0.1.1

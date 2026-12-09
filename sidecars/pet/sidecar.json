@@ -1,7 +1,18 @@
 {
-  "description": "Hagemi the chibi catgirl: floats in your window, reacts to your agents, quota and the time of day.",
+  "description": "Hagemi the chibi catgirl: lives in a side pane or floats over your window, and reacts to your agents, quota and the time of day.",
   "display_name": "Hagemi Pet",
   "command": "node",
   "args": ["main.mjs"],
-  "restart_policy": "always"
+  "restart_policy": "always",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Hagemi",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Hagemi"
+      }
+    ]
+  }
 }

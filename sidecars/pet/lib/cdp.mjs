@@ -1,6 +1,8 @@
-// Puts her into the app window. Antigravity opens a Chrome DevTools port for itself (its browser
-// tools use it) and records it in DevToolsActivePort; this attaches to the app's own page on that
-// loopback port. Nothing on disk is patched, so app updates cannot be broken by it.
+// Floats her over the app window. Up to 2.32 Antigravity opened a Chrome DevTools port for itself
+// and recorded it in DevToolsActivePort; from 2.33 it does so only when started with
+// --remote-debugging-port. When the port is there, this attaches to the app's own page on that
+// loopback port; when it is not, she lives in the side pane instead (panel.mjs).
+// Nothing on disk is patched, so app updates cannot be broken by it.
 // The script runs in an isolated world: it shares the DOM but cannot touch the app's JavaScript.
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -81,15 +83,21 @@ class Session {
 }
 
 export class RendererBridge {
-  constructor({ onMessage, log = () => {}, profile = profileDirectory(), interval = 3000 }) {
-    Object.assign(this, { onMessage, log, profile, interval });
+  constructor({ onMessage, onWindows = () => {}, log = () => {}, profile = profileDirectory(), interval = 3000 }) {
+    Object.assign(this, { onMessage, onWindows, log, profile, interval });
     this.sessions = new Map();
     this.source = rendererSource().source;
     this.health = { state: 'waiting', windows: 0 };
   }
 
   async targets() {
-    const text = await readFile(join(this.profile, 'DevToolsActivePort'), 'utf8');
+    let text;
+    try { text = await readFile(join(this.profile, 'DevToolsActivePort'), 'utf8'); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const closed = new Error('the window has no DevTools port (Antigravity 2.33+ opens one only when started with --remote-debugging-port), so she stays in the side pane');
+      closed.code = 'NO_PORT';
+      throw closed;
+    }
     const port = Number(text.split(/\r?\n/)[0]);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid DevToolsActivePort');
     const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2500) });
@@ -102,6 +110,7 @@ export class RendererBridge {
       if (this.sessions.get(s.url) === s) this.sessions.delete(s.url);
     });
     await session.open();
+    session.transport = this;
     const check = await session.command('Runtime.evaluate', { expression: APP_DOCUMENT, returnByValue: true });
     if (check.result?.value !== true) { session.close(); return null; }
     session.origin = new URL(target.url).origin;
@@ -160,10 +169,34 @@ export class RendererBridge {
     for (const session of this.sessions.values()) if (session.ready) this.post(session, message);
   }
 
+  // One picture of the app window, for "Look at screen". Her page hides her first.
+  async capture(session) {
+    const shot = await session.command('Page.captureScreenshot', { format: 'jpeg', quality: 82, optimizeForSpeed: true }, 10000);
+    return typeof shot.data === 'string' ? shot.data : null;
+  }
+
+  // While she floats on the desktop, she leaves the app window: one of her is plenty.
+  setPaused(paused) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) for (const session of this.sessions.values()) this.post(session, { t: 'bye' });
+    this.tick();
+  }
+
   async tick() {
     if (this.busy || this.stopped) return;
     this.busy = true;
     try {
+      if (this.paused) {
+        for (const session of this.sessions.values()) {
+          // Same DOM across worlds, so removal works even if she is mid-animation.
+          await session.command('Runtime.evaluate', { expression: `setTimeout(() => window.__hagemiPet && window.__hagemiPet.dispose(), 1300)`, contextId: session.contextId }).catch(() => {});
+          session.close();
+        }
+        this.sessions.clear();
+        this.health = { state: 'paused', windows: 0 };
+        return;
+      }
       const targets = await this.targets();
       const urls = new Set(targets.map(t => t.webSocketDebuggerUrl));
       for (const [url, session] of this.sessions) if (!urls.has(url)) session.close();
@@ -179,10 +212,13 @@ export class RendererBridge {
       }
       this.health = { state: this.sessions.size ? 'mounted' : 'waiting', windows: this.sessions.size };
     } catch (error) {
-      if (this.health.state !== 'retrying') this.log(`renderer: ${error.message}`);
+      // The app closing the port drops every window with it.
+      if (error.code === 'NO_PORT') for (const session of this.sessions.values()) session.close();
+      if (this.health.message !== error.message) this.log(`renderer: ${error.message}`);
       this.health = { state: 'retrying', windows: this.sessions.size, message: error.message };
     } finally {
       this.busy = false;
+      if (this.sessions.size !== this.reported) { this.reported = this.sessions.size; this.onWindows(this.sessions.size); }
     }
   }
 

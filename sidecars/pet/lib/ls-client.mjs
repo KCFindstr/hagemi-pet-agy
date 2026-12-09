@@ -22,6 +22,12 @@ function post(host, port, csrf, method, body, timeoutMs) {
         if (res.statusCode !== 200) {
           const error = new Error(`${method} returned ${res.statusCode}`);
           error.status = res.statusCode;
+          // Connect puts a code and a message in the body, which say why: quota, a missing model...
+          try {
+            const body = JSON.parse(text);
+            if (typeof body.code === 'string') error.code = body.code;
+            if (typeof body.message === 'string') error.detail = body.message.slice(0, 400);
+          } catch { /* Not JSON: the status is all there is. */ }
           reject(error);
           return;
         }

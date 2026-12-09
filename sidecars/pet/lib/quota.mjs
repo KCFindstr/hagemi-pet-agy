@@ -87,7 +87,7 @@ export function quotaRows(buckets, strings, language = 'en', now = Date.now()) {
   for (const bucket of buckets) {
     if (bucket.group && bucket.group !== group) {
       group = bucket.group;
-      rows.push({ label: group, value: '' });
+      rows.push({ kind: 'head', label: group });
     }
     const label = bucket.window === '5h' ? strings.hud_5h : bucket.window === 'weekly' ? strings.hud_weekly : bucket.id;
     const reset = bucket.resetAt ? ` · ${formatDuration(bucket.resetAt - now, language)}` : '';

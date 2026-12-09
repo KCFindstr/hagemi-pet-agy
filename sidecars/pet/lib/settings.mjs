@@ -8,16 +8,22 @@ export const DEFAULTS = Object.freeze({
   animation: 'balanced',
   followCursor: true,
   autoCheckUpdates: true,
+  autoInstallUpdates: true,
   quotaHoverDelayMs: 650,
   hidden: false,
   hiddenUntil: 0,
   muted: false,
   chattiness: 'normal',
   position: null,
+  panelPosition: null,
+  // Float on the desktop in her own window once its runtime is set up; off keeps her in the pane.
+  desktopFloat: true,
+  desktopPosition: null,
+  desktopDisplay: null,
   quota: Object.freeze({ lowAt: 0.25, criticalAt: 0.1, resetSoonMin: 20 }),
   ai: Object.freeze({
     enabled: true,
-    model: 'Gemini 3.8 Flash (Low)',
+    model: 'Gemini 4 Hydrogen (Low)',
     minIntervalMin: 2,
     maxPerHour: 30,
     maxPerDay: 300,
@@ -35,15 +41,20 @@ const number = (value, low, high, fallback) => {
   return Number.isFinite(parsed) ? Math.min(high, Math.max(low, parsed)) : fallback;
 };
 const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+// Where she sits, as fractions of the view, and the edge she is docked to if any.
+const place = (value, fallback) => (value === null ? null : value && Number.isFinite(value.x) && Number.isFinite(value.y)
+  ? { x: number(value.x, 0, 1, 0.8), y: number(value.y, 0, 1, 0.8), ...(value.dock === 'left' || value.dock === 'right' ? { dock: value.dock } : {}) } : fallback);
 
 const SETTINGS_VERSION = 2;
 // Version 1 saved every value, defaults included, which would have pinned them forever.
 // Values still matching the old defaults were never chosen, so they follow the new ones.
 const V1_AI_DEFAULTS = { minIntervalMin: 10, maxPerHour: 4, maxPerDay: 24, dailyTokenBudget: 12000, pauseBelowQuota: 0.15 };
+// Models that were once the default and no longer exist: whoever has one follows the new default.
+const RETIRED_MODELS = ['Gemini 3.8 Flash (Low)'];
 function migrate(saved) {
-  if (saved.version >= SETTINGS_VERSION) return saved;
   const ai = { ...saved.ai };
-  for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
+  if (RETIRED_MODELS.includes(ai.model)) delete ai.model;
+  if (!(saved.version >= SETTINGS_VERSION)) for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
   return { ...saved, ai };
 }
 
@@ -62,20 +73,23 @@ function changedFrom(defaults, value) {
 
 export function sanitize(input = {}, base = DEFAULTS) {
   const quota = input.quota || {}, ai = input.ai || {};
-  const position = input.position;
   return {
     language: oneOf(input.language, ['auto', 'en', 'zhs'], base.language),
     size: oneOf(input.size, ['xs', 's', 'm', 'l', 'xl'], base.size),
     animation: oneOf(input.animation, ['smooth', 'balanced', 'saver'], base.animation),
     followCursor: bool(input.followCursor, base.followCursor),
     autoCheckUpdates: bool(input.autoCheckUpdates, base.autoCheckUpdates),
+    autoInstallUpdates: bool(input.autoInstallUpdates, base.autoInstallUpdates),
     quotaHoverDelayMs: Math.round(number(input.quotaHoverDelayMs, 0, 10000, base.quotaHoverDelayMs)),
     hidden: bool(input.hidden, base.hidden),
     hiddenUntil: number(input.hiddenUntil, 0, 8.64e15, base.hiddenUntil),
     muted: bool(input.muted, base.muted),
     chattiness: oneOf(input.chattiness, ['quiet', 'normal', 'chatty'], base.chattiness),
-    position: position === null ? null : position && Number.isFinite(position.x) && Number.isFinite(position.y)
-      ? { x: number(position.x, 0, 1, 0.8), y: number(position.y, 0, 1, 0.8), ...(position.dock === 'left' || position.dock === 'right' ? { dock: position.dock } : {}) } : base.position,
+    position: place(input.position, base.position),
+    panelPosition: place(input.panelPosition, base.panelPosition),
+    desktopFloat: bool(input.desktopFloat, base.desktopFloat),
+    desktopPosition: place(input.desktopPosition, base.desktopPosition),
+    desktopDisplay: input.desktopDisplay === null || Number.isSafeInteger(input.desktopDisplay) ? input.desktopDisplay : base.desktopDisplay,
     quota: {
       lowAt: number(quota.lowAt, 0.01, 0.9, base.quota.lowAt),
       criticalAt: number(quota.criticalAt, 0.005, 0.5, base.quota.criticalAt),

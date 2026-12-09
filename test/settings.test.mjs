@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { DEFAULTS, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
 
 test('defaults match the promises in the README', () => {
-  assert.equal(DEFAULTS.ai.model, 'Gemini 3.8 Flash (Low)');
+  assert.equal(DEFAULTS.ai.model, 'Gemini 4 Hydrogen (Low)');
   assert.equal(DEFAULTS.language, 'auto');
   assert.equal(DEFAULTS.ai.enabled, true);
   assert.equal(DEFAULTS.ai.pauseBelowQuota, 0.1);
@@ -31,6 +31,14 @@ test('old settings files pick up new defaults but keep real choices', () => {
   assert.equal(value.ai.maxPerDay, DEFAULTS.ai.maxPerDay);
   assert.equal(value.ai.dailyTokenBudget, DEFAULTS.ai.dailyTokenBudget);
   assert.equal(value.ai.pauseBelowQuota, DEFAULTS.ai.pauseBelowQuota);
+  assert.equal(value.ai.model, DEFAULTS.ai.model, 'the retired default model follows the new one');
+});
+
+test('a retired model moves to the new default, but a model the user picked stays', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hagemi-'));
+  const load = ai => { const file = join(dir, 'settings.json'); writeFileSync(file, JSON.stringify({ version: 2, ai })); return new SettingsStore(file).value.ai.model; };
+  assert.equal(load({ model: 'Gemini 3.8 Flash (Low)' }), 'Gemini 4 Hydrogen (Low)');
+  assert.equal(load({ model: 'Gemini 4 Neon (Medium)' }), 'Gemini 4 Neon (Medium)');
 });
 
 test('only changes are saved, so later default improvements reach everyone', () => {
@@ -89,4 +97,22 @@ test('docking is remembered with the position', () => {
   const value = sanitize({ position: { x: 0, y: 0.5, dock: 'left' } });
   assert.equal(value.position.dock, 'left');
   assert.equal(sanitize({ position: { x: 0, y: 0.5, dock: 'sideways' } }).position.dock, undefined);
+});
+
+test('the side pane keeps its own spot', () => {
+  const value = sanitize({ position: { x: 0.9, y: 0.9 }, panelPosition: { x: 0.5, y: 0.7, dock: 'right' } });
+  assert.deepEqual(value.position, { x: 0.9, y: 0.9 });
+  assert.deepEqual(value.panelPosition, { x: 0.5, y: 0.7, dock: 'right' });
+  assert.equal(sanitize({ panelPosition: { x: 'left' } }).panelPosition, null);
+});
+
+test('the floating desktop pet has its own spot and display, and is on by default', () => {
+  assert.equal(DEFAULTS.desktopFloat, true);
+  const value = sanitize({ desktopFloat: false, desktopPosition: { x: 0.2, y: 0.9, dock: 'left' }, desktopDisplay: 2528732444 });
+  assert.equal(value.desktopFloat, false);
+  assert.deepEqual(value.desktopPosition, { x: 0.2, y: 0.9, dock: 'left' });
+  assert.equal(value.desktopDisplay, 2528732444);
+  assert.equal(sanitize({ desktopDisplay: -1720893 }).desktopDisplay, -1720893, 'Windows display ids can be negative');
+  for (const bad of ['1', 1.5, {}]) assert.equal(sanitize({ desktopDisplay: bad }).desktopDisplay, null, JSON.stringify(bad));
+  assert.equal(sanitize({ desktopFloat: 'yes' }).desktopFloat, true);
 });
