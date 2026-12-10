@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- Her face in the chat header is framed better, with more of her ears and hair in view.
+- **Hide for 1 hour** in her menu now has a 💤 icon.
+
 ## 0.2.3
 
 - Fixed: after hiding her from the tray or with **Ctrl+Alt+H** and bringing her back on Windows, left clicks on her stopped working, and once one got through her window could block clicks to every other app.

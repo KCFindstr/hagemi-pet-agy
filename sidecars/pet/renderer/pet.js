@@ -159,8 +159,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     if (face && info.eyes) {
-      const [[ax, ay], [bx, by]] = info.eyes, gap = Math.max(50, Math.hypot(bx - ax, by - ay)), size = gap * 3.1;
-      ctx.drawImage(bitmap, (ax + bx) / 2 - size / 2, (ay + by) / 2 - size * 0.46, size, size, 0, 0, canvas.width, canvas.height);
+      const [[ax, ay], [bx, by]] = info.eyes, gap = Math.max(50, Math.hypot(bx - ax, by - ay)), size = gap * 3.3;
+      ctx.drawImage(bitmap, (ax + bx) / 2 - size / 2, (ay + by) / 2 - size * 0.75, size, size, 0, 0, canvas.width, canvas.height);
     } else {
       const fit = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
       ctx.drawImage(bitmap, (canvas.width - bitmap.width * fit) / 2, canvas.height - bitmap.height * fit, bitmap.width * fit, bitmap.height * fit);
@@ -353,7 +353,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (float) item(float.icon, float.label, float.run);
     item('🔇', t('mute', 'Mute comments'), () => patch({ muted: !settings.muted }), { checked: !!settings.muted });
     item('✨', t('ai', 'AI comments'), () => patch({ ai: { enabled: !settings.ai?.enabled } }), { checked: !!settings.ai?.enabled });
-    item('🙈', t('hide', 'Hide for 1 hour'), () => patch({ hiddenUntil: Date.now() + 3600000 }));
+    item('💤', t('hide', 'Hide for 1 hour'), () => patch({ hiddenUntil: Date.now() + 3600000 }));
     divider();
     item('⚙️', t('settings', 'Settings…'), () => openPanel());
     // The labels carry their own emoji for older menus; here it moves into the icon column.
