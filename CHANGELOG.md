@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.3
 
 - Fixed: after hiding her from the tray or with **Ctrl+Alt+H** and bringing her back on Windows, left clicks on her stopped working, and once one got through her window could block clicks to every other app.
 - While she hides with **Hide for 1 hour**, the tray offers **Show Hagemi**, and the tray, its menu or **Ctrl+Alt+H** bring her back at once. She also comes back right when the hour is up, not at her next update.
