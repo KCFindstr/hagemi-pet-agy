@@ -304,6 +304,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
   // The host's own helper for sidecar pages: theme colours, and app shortcuts while she has focus.
   // The desktop window is not a sidecar page and has no host to help.
   if (host === 'pane') {
+    // The host sends its colours when it opens the pane and when its theme changes, never after
+    // the page reloads itself (her coming back from the desktop, an update), which would leave the
+    // pane light. So the page keeps the last ones for its next load.
+    const THEME = 'hagemi-theme';
+    const applyTheme = vars => { for (const [key, value] of Object.entries(vars || {})) if (key.startsWith('--')) document.documentElement.style.setProperty(key, String(value)); };
+    try { applyTheme(JSON.parse(sessionStorage.getItem(THEME) || 'null')); } catch { /* No storage: the host's colours come when they change. */ }
+    window.addEventListener('message', event => {
+      if (event.source !== window.parent || event.data?.type !== 'theme-change') return;
+      try { sessionStorage.setItem(THEME, JSON.stringify(event.data.payload?.cssVariables || {})); } catch { /* As above. */ }
+    });
     const preload = document.createElement('script');
     preload.src = withToken('/preload.js');
     document.head.appendChild(preload);

@@ -1,10 +1,11 @@
 // The only doors between her page and the desktop window: where the cursor is, whether she
-// catches the mouse or takes keyboard focus, and a one-shot screenshot for "Look at screen".
+// catches the mouse, takes keyboard focus or is hiding, and a one-shot screenshot for "Look at screen".
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('hagemiDesktop', {
   setInteractive: value => ipcRenderer.send('hagemi:interactive', !!value),
   setFocus: value => ipcRenderer.send('hagemi:focus', !!value),
+  setHidden: value => ipcRenderer.send('hagemi:hidden', !!value),
   setLabels: labels => ipcRenderer.send('hagemi:labels', labels && typeof labels === 'object' ? labels : {}),
   capture: () => ipcRenderer.invoke('hagemi:capture'),
   shortcut: () => ipcRenderer.invoke('hagemi:shortcut'),

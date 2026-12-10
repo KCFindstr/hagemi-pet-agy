@@ -855,10 +855,17 @@ HAGEMI.boot = async function boot(send, options = {}) {
     applySize();
     send({ type: 'settings', patch: change });
   }
+  // Her own hide ends on time, not at the next message: those can be far apart while agents work.
+  let unhideTimer = 0;
   function applyVisibility() {
-    const hidden = settings.hidden || (settings.hiddenUntil && Date.now() < settings.hiddenUntil);
+    const hidden = !!(settings.hidden || (settings.hiddenUntil && Date.now() < settings.hiddenUntil));
     stage.style.display = hidden ? 'none' : 'block';
     if (hidden) { closeBubble(); hideHud(); }
+    clearTimeout(unhideTimer);
+    if (!settings.hidden && settings.hiddenUntil > Date.now()) unhideTimer = setTimeout(applyVisibility, Math.min(2 ** 31 - 1, settings.hiddenUntil - Date.now() + 50));
+    // The tray offers to show her while she hides, even though her window is still up.
+    if (desk && hidden !== applyVisibility.told) { applyVisibility.told = hidden; desk.setHidden(hidden); }
+    syncDesktop();
   }
 
   // ---- Touch: pokes, pats, shakes, a short temper -----------------------------------------
@@ -1002,6 +1009,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (name === 'chat') openChat();
     else if (name === 'settings') openPanel();
     else if (name === 'pause') send({ type: 'desktop', action: 'pause' });
+    else if (name === 'unhide') patch({ hidden: false, hiddenUntil: 0 });
   });
   desk?.onDisplay(id => send({ type: 'settings', patch: { desktopDisplay: id } }));
   // Only the time of the keystroke is ever used; the key itself is never read.
@@ -1156,6 +1164,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     clearInterval(presenceTimer);
     clearTimeout(hoverTimer);
     clearTimeout(captureTimer);
+    clearTimeout(unhideTimer);
     abort.abort();
     rig.destroy();
     fx.clear();

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: after hiding her from the tray or with **Ctrl+Alt+H** and bringing her back on Windows, left clicks on her stopped working, and once one got through her window could block clicks to every other app.
+- While she hides with **Hide for 1 hour**, the tray offers **Show Hagemi**, and the tray, its menu or **Ctrl+Alt+H** bring her back at once. She also comes back right when the hour is up, not at her next update.
+- Fixed: the side pane turned light after she came back from the desktop, an update or a graphics reset, instead of following Antigravity's theme.
+- Fixed: her icon was missing from the **Plugins** menu. The plugin logo is now an SVG, like the ones that menu shows.
+
 ## 0.2.2
 
 - Update checks now work behind a proxy or accelerator whose root certificate is only in the Windows certificate store, instead of always reporting that GitHub could not be reached. (Needs Node 22.19+ or 24.5+; older runtimes behave as before.)

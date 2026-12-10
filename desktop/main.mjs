@@ -35,6 +35,8 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 let win = null, tray = null, interactive = false, focused = false, shown = true;
+// Her own "Hide for 1 hour" hides her inside a window that is still shown.
+let petHidden = false;
 let displayId = Number(process.env.HAGEMI_DESKTOP_DISPLAY) || null;
 let labels = { show: 'Show Hagemi', hide: 'Hide Hagemi', chat: 'Chat with Hagemi…', settings: 'Settings…', display: 'Move to display', pause: 'Back to the side pane', shortcut: 'Show or hide' };
 
@@ -61,6 +63,15 @@ function setVisible(visible) {
   buildTray();
 }
 
+// The tray, its menu and the shortcut: hide her if she is in sight, else bring her back, ending
+// her own hide as well.
+const inSight = () => shown && !petHidden;
+function toggle() {
+  if (inSight()) { setVisible(false); return; }
+  setVisible(true);
+  if (petHidden) command('unhide');
+}
+
 function create() {
   const { workArea } = display();
   win = new BrowserWindow({
@@ -71,7 +82,11 @@ function create() {
     ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
     webPreferences: {
       preload: join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
-      backgroundThrottling: false, spellcheck: false, devTools: !!process.env.HAGEMI_DEVTOOLS,
+      // Leave backgroundThrottling at its default: Electron's disable_hidden patch keeps Aura
+      // thinking the widget stayed visible across win.hide()/showInactive(), leaving Windows'
+      // Chrome_RenderWidgetHostHWND hidden so WM_MOUSEACTIVATE on the non-focusable parent returns
+      // MA_NOACTIVATEANDEAT and discards clicks. Visible windows are not throttled for lacking focus.
+      spellcheck: false, devTools: !!process.env.HAGEMI_DEVTOOLS,
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
@@ -90,6 +105,8 @@ function create() {
   // The sidecar may still be starting, or restarting after an update.
   win.webContents.on('did-fail-load', (_event, code) => { if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
   win.webContents.on('render-process-gone', () => setTimeout(() => alive() && win.loadURL(PAGE), 1000));
+  // A fresh page tells again whether she is hiding.
+  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => { if (isMainFrame && petHidden) { petHidden = false; buildTray(); } });
   win.once('ready-to-show', () => { if (shown) win.showInactive(); });
   win.loadURL(PAGE);
   if (process.env.HAGEMI_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
@@ -124,6 +141,12 @@ ipcMain.on('hagemi:focus', (event, value) => {
     win.blur();
     win.setFocusable(false);
   }
+});
+
+ipcMain.on('hagemi:hidden', (event, value) => {
+  if (!fromPage(event) || !!value === petHidden) return;
+  petHidden = !!value;
+  buildTray();
 });
 
 ipcMain.handle('hagemi:shortcut', () => shortcut);
@@ -174,7 +197,7 @@ function buildTray() {
   const displays = screen.getAllDisplays();
   const current = display().id;
   const template = [
-    { label: shown ? labels.hide : labels.show, accelerator: shortcut || undefined, click: () => setVisible(!shown) },
+    { label: inSight() ? labels.hide : labels.show, accelerator: shortcut || undefined, click: toggle },
     { type: 'separator' },
     { label: labels.chat, click: () => { setVisible(true); command('chat'); } },
     { label: labels.settings, click: () => { setVisible(true); command('settings'); } },
@@ -203,10 +226,10 @@ app.whenReady().then(() => {
   create();
   tray = new Tray(trayIcon());
   tray.setToolTip('Hagemi');
-  tray.on('click', () => setVisible(!shown));
+  tray.on('click', toggle);
   buildTray();
   for (const candidate of SHORTCUTS) {
-    try { if (globalShortcut.register(candidate, () => setVisible(!shown))) { shortcut = candidate; break; } } catch { /* Taken; try the next. */ }
+    try { if (globalShortcut.register(candidate, toggle)) { shortcut = candidate; break; } } catch { /* Taken; try the next. */ }
   }
   // All taken: the tray still works.
   buildTray();
