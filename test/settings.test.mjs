@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { DEFAULTS, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
 
 test('defaults match the promises in the README', () => {
-  assert.equal(DEFAULTS.ai.model, 'Gemini 4 Hydrogen (Low)');
+  assert.deepEqual(DEFAULTS.ai.models, ['Gemini 4 Hydrogen (Low)']);
+  assert.equal(DEFAULTS.ai.fallbackToOthers, true);
   assert.equal(DEFAULTS.language, 'auto');
   assert.equal(DEFAULTS.ai.enabled, true);
   assert.equal(DEFAULTS.ai.pauseBelowQuota, 0.1);
@@ -31,14 +32,16 @@ test('old settings files pick up new defaults but keep real choices', () => {
   assert.equal(value.ai.maxPerDay, DEFAULTS.ai.maxPerDay);
   assert.equal(value.ai.dailyTokenBudget, DEFAULTS.ai.dailyTokenBudget);
   assert.equal(value.ai.pauseBelowQuota, DEFAULTS.ai.pauseBelowQuota);
-  assert.equal(value.ai.model, DEFAULTS.ai.model, 'the retired default model follows the new one');
+  assert.deepEqual(value.ai.models, DEFAULTS.ai.models, 'the retired default model follows the new one');
+  assert.equal(value.ai.model, undefined);
 });
 
 test('a retired model moves to the new default, but a model the user picked stays', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hagemi-'));
-  const load = ai => { const file = join(dir, 'settings.json'); writeFileSync(file, JSON.stringify({ version: 2, ai })); return new SettingsStore(file).value.ai.model; };
-  assert.equal(load({ model: 'Gemini 3.8 Flash (Low)' }), 'Gemini 4 Hydrogen (Low)');
-  assert.equal(load({ model: 'Gemini 4 Neon (Medium)' }), 'Gemini 4 Neon (Medium)');
+  const load = ai => { const file = join(dir, 'settings.json'); writeFileSync(file, JSON.stringify({ version: 2, ai })); return new SettingsStore(file).value.ai.models; };
+  assert.deepEqual(load({ model: 'Gemini 3.8 Flash (Low)' }), ['Gemini 4 Hydrogen (Low)']);
+  assert.deepEqual(load({ model: 'Gemini 4 Neon (Medium)' }), ['Gemini 4 Neon (Medium)'], 'the one model picked before becomes the list');
+  assert.deepEqual(load({ models: ['Gemini 3.8 Flash (Low)', 'Gemini 4 Neon (Medium)'] }), ['Gemini 4 Neon (Medium)']);
 });
 
 test('only changes are saved, so later default improvements reach everyone', () => {
@@ -61,13 +64,14 @@ test('an explicitly saved quota cutoff still overrides the new default', () => {
 });
 
 test('junk input cannot break her', () => {
-  const value = sanitize({ language: 'klingon', size: 99, ai: { maxPerDay: 'lots', minIntervalMin: -5, contextLevel: 'everything', model: 42 }, quota: { lowAt: 7 }, position: { x: 'a' } });
+  const value = sanitize({ language: 'klingon', size: 99, ai: { maxPerDay: 'lots', minIntervalMin: -5, contextLevel: 'everything', models: 42, fallbackToOthers: 'sure' }, quota: { lowAt: 7 }, position: { x: 'a' } });
   assert.equal(value.language, 'auto');
   assert.equal(value.size, 'm');
   assert.equal(value.ai.maxPerDay, DEFAULTS.ai.maxPerDay);
   assert.equal(value.ai.minIntervalMin, 1);
   assert.equal(value.ai.contextLevel, DEFAULTS.ai.contextLevel);
-  assert.equal(value.ai.model, DEFAULTS.ai.model);
+  assert.deepEqual(value.ai.models, DEFAULTS.ai.models);
+  assert.equal(value.ai.fallbackToOthers, true);
   assert.equal(value.quota.lowAt, 0.9);
   assert.equal(value.position, null);
 });
@@ -82,7 +86,7 @@ test('saved settings survive a restart, and patches merge', () => {
   assert.equal(reloaded.value.size, 'l');
   assert.equal(reloaded.value.autoCheckUpdates, false);
   assert.equal(reloaded.value.ai.maxPerHour, 2);
-  assert.equal(reloaded.value.ai.model, DEFAULTS.ai.model);
+  assert.deepEqual(reloaded.value.ai.models, DEFAULTS.ai.models);
   assert.deepEqual(reloaded.value.position, { x: 0.2, y: 0.4 });
   assert.ok(JSON.parse(readFileSync(file, 'utf8')));
 });
@@ -115,4 +119,15 @@ test('the floating desktop pet has its own spot and display, and is on by defaul
   assert.equal(sanitize({ desktopDisplay: -1720893 }).desktopDisplay, -1720893, 'Windows display ids can be negative');
   for (const bad of ['1', 1.5, {}]) assert.equal(sanitize({ desktopDisplay: bad }).desktopDisplay, null, JSON.stringify(bad));
   assert.equal(sanitize({ desktopFloat: 'yes' }).desktopFloat, true);
+});
+
+test('the model list is kept in order, each name once, and saved as a whole', () => {
+  assert.deepEqual(sanitize({ ai: { models: [' Gemini 4 Neon (Medium) ', 'Gemini 4 Neon (Medium)', 7, '', 'Gemini 4 Carbon (High)'] } }).ai.models, ['Gemini 4 Neon (Medium)', 'Gemini 4 Carbon (High)']);
+  assert.deepEqual(sanitize({ ai: { models: [] } }).ai.models, DEFAULTS.ai.models, 'an empty list keeps a model to talk with');
+  assert.equal(sanitize({ ai: { models: Array.from({ length: 20 }, (_, i) => `M${i}`) } }).ai.models.length, 8);
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  const store = new SettingsStore(file);
+  store.patch({ ai: { models: ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)'], fallbackToOthers: false } });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).ai, { models: ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)'], fallbackToOthers: false });
+  assert.deepEqual(new SettingsStore(file).value.ai.models, ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)']);
 });

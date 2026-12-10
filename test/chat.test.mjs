@@ -20,7 +20,7 @@ const failure = (status, code, detail = '') => Object.assign(new Error(`GetModel
 
 // A language server that answers per model, recording what it was asked.
 // look stands in for agy, which a test must never run for real.
-function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', configs = CONFIGS, look = async () => ({ text: 'happy|Stub look.', conversationId: null }) } = {}) {
+function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', list = [model], fallbackToOthers = true, configs = CONFIGS, look = async () => ({ text: 'happy|Stub look.', conversationId: null }) } = {}) {
   let clock = 1_000_000;
   const calls = [], changes = [], looks = [];
   const ls = {
@@ -37,7 +37,7 @@ function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', configs = CON
     refresh: async () => configs,
     resolve: wanted => configs.find(c => c.label === wanted) || null,
   };
-  const settings = { ai: { model, personaExtra: '' } };
+  const settings = { ai: { models: list, fallbackToOthers, personaExtra: '' } };
   const chat = new Chat({
     ls, models, getSettings: () => settings, getLanguage: () => 'en', tmpDir: SCRATCH,
     now: () => clock, onChange: state => changes.push(state), look, onLook: (looking, id) => looks.push([looking, id]),
@@ -65,6 +65,29 @@ test('the chosen model goes first, then quick Gemini models with quota, never th
   const resting = new Map([['MODEL_CARBON_HIGH', { until: 50 }]]);
   assert.deepEqual(candidateModels(CONFIGS, CONFIGS[0], resting, 10).map(c => c.id), ['MODEL_HYDROGEN_LOW', 'MODEL_NEON_MEDIUM']);
   assert.deepEqual(candidateModels(CONFIGS, CONFIGS[0], resting, 60)[0].id, 'MODEL_CARBON_HIGH', 'back once rested');
+});
+
+test('the user\'s list goes first in its own order, and extras only when allowed', () => {
+  const [carbon, hydrogen, neon, claude] = CONFIGS;
+  assert.deepEqual(candidateModels(CONFIGS, [neon, claude, carbon], new Map(), 0).map(c => c.id), ['MODEL_NEON_MEDIUM', 'MODEL_CLAUDE', 'MODEL_CARBON_HIGH', 'MODEL_HYDROGEN_LOW'], 'a listed rival is the user\'s call');
+  assert.deepEqual(candidateModels(CONFIGS, [neon, claude], new Map(), 0, { others: false }).map(c => c.id), ['MODEL_NEON_MEDIUM', 'MODEL_CLAUDE']);
+  const resting = new Map([['MODEL_NEON_MEDIUM', { until: 50 }], ['MODEL_CLAUDE', { until: 40 }]]);
+  assert.deepEqual(candidateModels(CONFIGS, [neon, claude], resting, 0, { others: false }).map(c => c.id), ['MODEL_CLAUDE'], 'all resting: the soonest awake');
+  assert.equal(hydrogen.id, 'MODEL_HYDROGEN_LOW');
+});
+
+test('a failing model hands over to the next one in the user\'s list, not the quickest', async () => {
+  const { chat, calls } = harness({ list: ['Gemini 4 Carbon (High)', 'Gemini 4 Neon (Medium)'], answers: { MODEL_CARBON_HIGH: failure(503) } });
+  await chat.send({ text: 'hello' });
+  assert.deepEqual(calls.map(c => c.body.model), ['MODEL_CARBON_HIGH', 'MODEL_NEON_MEDIUM']);
+  assert.equal(chat.state().model, 'Gemini 4 Neon (Medium)');
+});
+
+test('with extras off, she stops at the end of the list', async () => {
+  const { chat, calls } = harness({ list: ['Gemini 4 Carbon (High)'], fallbackToOthers: false, answers: { MODEL_CARBON_HIGH: failure(429) } });
+  await chat.send({ text: 'hello' });
+  assert.equal(calls.length, 1);
+  assert.equal(chat.state().messages.at(-1).key, 'chat_error_all');
 });
 
 test('when every model is resting, the one waking soonest is tried instead of nobody', () => {
@@ -127,11 +150,11 @@ test('a tired model hands the whole conversation to the next, and the header fol
   assert.ok(calls.filter(c => c.body.model === 'MODEL_CARBON_HIGH').length === 2, 'asked again once rested');
 });
 
-test('picking a model in settings switches back to it at once', async () => {
+test('putting a model first switches to it at once', async () => {
   const { chat, settings } = harness({ answers: { MODEL_CARBON_HIGH: failure(503) } });
   await chat.send({ text: 'hello' });
   assert.equal(chat.state().model, 'Gemini 4 Hydrogen (Low)');
-  settings.ai.model = 'Gemini 4 Neon (Medium)';
+  settings.ai.models = ['Gemini 4 Neon (Medium)', 'Gemini 4 Carbon (High)'];
   assert.equal(chat.state().model, 'Gemini 4 Neon (Medium)');
 });
 

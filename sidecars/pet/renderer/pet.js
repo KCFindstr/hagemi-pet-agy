@@ -577,8 +577,80 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // AI
     into = tabButtons.ai.pane;
     field(ui.ai_enabled || 'Use AI', check(ai.enabled, value => patch({ ai: { enabled: value } })));
-    const choices = [...new Set([ai.model, ...modelChoices])].filter(Boolean).map(label => [label, label]);
-    field(ui.ai_model || 'Model', select(ai.model, choices, value => patch({ ai: { model: value } })));
+    // Her models, tried in order: the first answers, and each next one takes over when it fails.
+    const list = Array.isArray(ai.models) && ai.models.length ? ai.models : [];
+    const setList = next => { patch({ ai: { models: next } }); rerenderPanel(); };
+    section(ui.ai_models || 'Models, tried in order');
+    const rows = make('div', 'model-list', into);
+    // Dragged into order. The row follows the pointer and the list commits on release; with the
+    // keyboard, Alt+Up and Alt+Down move the focused row.
+    const rank = () => [...rows.querySelectorAll('.model-row')].forEach((row, index) => { row.firstChild.textContent = String(index + 1); });
+    const order = () => [...rows.querySelectorAll('.model-row')].map(row => row.dataset.model);
+    list.forEach(label => {
+      const row = make('div', 'model-row', rows);
+      row.dataset.model = label;
+      row.tabIndex = 0;
+      row.title = ui.ai_model_drag || 'Drag to reorder';
+      row.setAttribute('aria-label', label);
+      make('span', 'model-rank', row);
+      const name = make('span', 'model-name', row);
+      name.textContent = label;
+      if (modelChoices.length && !modelChoices.includes(label)) row.classList.add('unknown');
+      make('span', 'model-grip', row).textContent = '⠿';
+      const remove = button('model-btn', row, '×', () => setList(list.filter(other => other !== label)));
+      remove.disabled = list.length < 2;
+      remove.title = ui.ai_model_remove || 'Remove';
+      remove.setAttribute('aria-label', `${remove.title}: ${label}`);
+      let drag = null;
+      listen(row, 'pointerdown', event => {
+        if (event.button !== 0 || list.length < 2 || event.target.closest('button')) return;
+        event.preventDefault();
+        row.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, startY: event.clientY, top: row.offsetTop };
+        row.classList.add('dragging');
+      });
+      listen(row, 'pointermove', event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        // Swap with a neighbour once the row passes its middle, then keep following the pointer.
+        const centre = drag.top + event.clientY - drag.startY + row.offsetHeight / 2;
+        const middle = other => other.offsetTop + other.offsetHeight / 2;
+        const after = () => (row.nextElementSibling?.classList.contains('model-row') ? row.nextElementSibling : null);
+        // Neighbours move around the dragged row: moving the row itself would drop its pointer capture.
+        while (row.previousElementSibling && centre < middle(row.previousElementSibling)) rows.insertBefore(row.previousElementSibling, row.nextElementSibling);
+        while (after() && centre > middle(after())) rows.insertBefore(after(), row);
+        row.style.transform = `translateY(${drag.top + event.clientY - drag.startY - row.offsetTop}px)`;
+        rank();
+      });
+      const drop = event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        drag = null;
+        row.classList.remove('dragging');
+        row.style.transform = '';
+        const next = order();
+        if (next.join('\n') !== list.join('\n')) setList(next);
+      };
+      listen(row, 'pointerup', drop);
+      listen(row, 'pointercancel', drop);
+      listen(row, 'keydown', event => {
+        const step = event.altKey && { ArrowUp: -1, ArrowDown: 1 }[event.key];
+        const index = list.indexOf(label);
+        if (!step || !list[index + step]) return;
+        event.preventDefault();
+        const next = [...list];
+        [next[index], next[index + step]] = [next[index + step], next[index]];
+        setList(next);
+        // The panel was rebuilt: keep the keyboard on the row that moved.
+        [...panel.querySelectorAll('.model-row')].find(other => other.dataset.model === label)?.focus();
+      });
+    });
+    rank();
+    const addable = modelChoices.filter(label => !list.includes(label));
+    if (addable.length && list.length < 8) {
+      const add = select('', [['', ui.ai_model_add || '+ Add a model…'], ...addable.map(label => [label, label])], value => { if (value) setList([...list, value]); });
+      add.className = 'model-add';
+      rows.appendChild(add);
+    }
+    field(ui.ai_fallbackToOthers || 'If all of these fail, try other Gemini models', check(ai.fallbackToOthers !== false, value => patch({ ai: { fallbackToOthers: value } })));
     field(ui.ai_contextLevel || 'What she can see', select(ai.contextLevel, [['minimal', ui.context_minimal], ['titles', ui.context_titles], ['snippets', ui.context_snippets]], value => patch({ ai: { contextLevel: value } })));
     field(ui.ai_minIntervalMin || 'Minutes between', number(ai.minIntervalMin, 1, 1440, value => patch({ ai: { minIntervalMin: value } })));
     field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 60, value => patch({ ai: { maxPerHour: value } })));
@@ -629,6 +701,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     send({ type: 'panelOpened' });
     syncDesktop();
   }
+  // Rebuilt in place, keeping the tab and how far it was scrolled.
+  function rerenderPanel() {
+    if (!panelOpen()) return;
+    const scroll = panelBody?.scrollTop || 0;
+    openPanel();
+    if (panelBody) panelBody.scrollTop = scroll;
+  }
   function closePanel() { if (panelOpen()) { panel.classList.remove('show'); syncDesktop(); } }
   // Typing in the form must not reach the app's keyboard shortcuts or composer.
   for (const type of ['keydown', 'keyup', 'keypress']) listen(panel, type, event => { event.stopPropagation(); if (event.key === 'Escape') closePanel(); });
@@ -642,7 +721,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const dot = make('span', 'chat-dot', head);
     const who = make('div', 'chat-who', head);
     const name = make('div', 'chat-name', who);
-    const model = make('div', 'chat-model', who);
+    // The pill names who answers; it is also a picker, so another model can take over at once.
+    const model = make('label', 'chat-model', who);
+    const modelText = make('span', 'chat-model-text', model);
+    make('span', 'chat-model-caret', model).textContent = '▾';
+    const picker = make('select', 'chat-model-pick', model);
+    listen(picker, 'change', () => { if (picker.value) send({ type: 'chat_model', model: picker.value }); });
     const clear = button('chat-btn', head, '🧹', () => send({ type: 'chat_clear' }));
     const close = button('chat-btn close', head, '×', closeChat);
     const log = make('div', 'chat-log', chat);
@@ -666,7 +750,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // Dragged by its header, so it can sit wherever it is least in the way.
     let drag = null;
     listen(head, 'pointerdown', event => {
-      if (event.button !== 0 || event.target.closest?.('button')) return;
+      if (event.button !== 0 || event.target.closest?.('button, select')) return;
       head.setPointerCapture(event.pointerId);
       drag = { id: event.pointerId, dx: event.clientX - (chatSpot?.left || 0), dy: event.clientY - (chatSpot?.top || 0) };
     });
@@ -679,7 +763,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
-    return { avatar, dot, name, model, clear, close, log, look, hint, input, go };
+    return { avatar, dot, name, model, modelText, picker, clear, close, log, look, hint, input, go };
   }
   function placeChat() {
     const width = chat.offsetWidth, height = chat.offsetHeight;
@@ -733,9 +817,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     c.hint.textContent = t('chat_hint', '');
     // The model that will answer, which changes by itself when one runs out.
     const model = chatState.model || '';
-    c.model.textContent = `✦ ${model}`;
-    c.model.title = model;
+    c.modelText.textContent = `✦ ${model}`;
+    c.model.title = t('chat_pick_model', 'Switch model');
     c.model.style.display = model ? '' : 'none';
+    renderModelPicker(model);
     if (shownModel && model !== shownModel) { c.model.classList.remove('changed'); void c.model.offsetWidth; c.model.classList.add('changed'); }
     shownModel = model;
     const nearBottom = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40;
@@ -767,6 +852,33 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
     if (nearBottom || chatState.busy) c.log.scrollTop = c.log.scrollHeight;
     renderChatControls();
+  }
+  // Her list first, in its order, then every other model the app offers. Rebuilt only when the
+  // choices change, so a reply arriving does not close it while it is open.
+  let pickerKey = '';
+  function renderModelPicker(current) {
+    const c = chatBuilt, listed = settings.ai?.models || [];
+    const others = modelChoices.filter(label => !listed.includes(label));
+    const key = JSON.stringify([current, listed, others, ui.chat_pick_model, ui.chat_pick_others]);
+    if (key === pickerKey) return;
+    pickerKey = key;
+    c.picker.replaceChildren();
+    c.picker.setAttribute('aria-label', t('chat_pick_model', 'Switch model'));
+    const option = (parent, label) => {
+      const element = make('option', '', parent);
+      element.value = label;
+      element.textContent = label;
+    };
+    const mine = make('optgroup', '', c.picker);
+    mine.label = t('chat_pick_mine', 'My models');
+    for (const label of listed) option(mine, label);
+    if (current && !listed.includes(current) && !others.includes(current)) option(mine, current);
+    if (others.length) {
+      const rest = make('optgroup', '', c.picker);
+      rest.label = t('chat_pick_others', 'Other models');
+      for (const label of others) option(rest, label);
+    }
+    c.picker.value = current;
   }
   const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
   async function submitChat() {
@@ -1186,7 +1298,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'settings':
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
-        if (panelOpen()) { const scroll = panelBody?.scrollTop || 0; openPanel(); if (panelBody) panelBody.scrollTop = scroll; }
+        rerenderPanel();
         if (chatOpen()) renderChat();
         applySize();
         applyVisibility();
@@ -1235,6 +1347,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'models':
         modelChoices = message.models || modelChoices;
         usage = message.usage || usage;
+        if (chatOpen()) renderChat();
         break;
       case 'heartbeat':
         applyVisibility();

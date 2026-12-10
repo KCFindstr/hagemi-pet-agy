@@ -43,6 +43,8 @@ window.__hagemiCall = json => {
   if (m.type === 'panelOpened') { window.__hagemiPet?.receive({ t: 'update', update: { ...updateDemo } }); window.__hagemiPet?.receive({ t: 'desktop', desktop: { ...deskDemo } }); return; }
   if (m.type === 'chat_send') { chatSend(m); return; }
   if (m.type === 'chat_clear') { chatDemo.messages = []; pushChat(); return; }
+  if (m.type === 'chat_model') { demoModels = [m.model, ...demoModels.filter(name => name !== m.model)]; chatDemo.model = m.model; window.__hagemiPet?.receive({ t: 'settings', settings: { ai: { ...defaults.ai, models: demoModels } } }); pushChat(); return; }
+  if (m.type === 'settings' && m.patch?.ai?.models) { demoModels = m.patch.ai.models; chatDemo.model = demoModels[0]; pushChat(); }
   if (m.type === 'desktop') { deskAction(m.action); return; }
   console.log('[pet]', m);
   if (m.type === 'ready') boot();
@@ -63,6 +65,7 @@ function demoUpdate(phase) {
 // Rehearsal chat: made-up replies after a short think, never a real model.
 const MODELS = ['Gemini 4 Hydrogen (Low)', 'Gemini 4 Neon (Medium)', 'Gemini 4 Carbon (High)'];
 const chatDemo = { messages: [], busy: false, model: MODELS[0] };
+let demoModels = [MODELS[0]];
 const replies = {
   en: [['smug', 'Your quota is looking plump, big cat. Plenty of fish left for today, nya.'], ['happy', 'You are doing great! One more push and that bug is mine to pounce on.'], ['curious', 'Ooh, lots of code on that screen. Is that a test I spy failing in the corner?']],
   zhs: [['smug', '大号猫猫的额度还很充足哦，今天的小鱼干管够喵~'], ['happy', '你超棒的！再加把劲，那个 Bug 就交给本喵扑倒！'], ['curious', '哇，屏幕上好多代码，角落里那个是不是挂掉的测试呀？']],

@@ -7,17 +7,17 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { modelFamily } from './director.mjs';
+import { candidateModels, classifyError, COOLDOWN_MS, resolveList } from './fallback.mjs';
 import { fullWidthPunctuation, MOODS, PERSONA, scrub } from './persona.mjs';
 
-const MINUTE = 60000, HOUR = 60 * MINUTE;
+export { candidateModels, classifyError, COOLDOWN_MS };
+
 // Ten turns: enough to hold a thread, little enough to stay cheap.
 export const HISTORY_LIMIT = 20;
 // Shown in the window, errors included; only HISTORY_LIMIT of them reach the model.
 const SHOWN_LIMIT = 30;
 export const MAX_TEXT = 2000;
 export const MAX_IMAGE = 6 * 1024 * 1024;
-export const COOLDOWN_MS = { rate: 10 * MINUTE, overload: 2 * MINUTE, missing: 6 * HOUR };
 const REPLY_TIMEOUT_MS = 60000;
 // A 32×32 solid red JPEG: a picture only a model that truly sees it can name.
 const VISION_PROBE = {
@@ -25,38 +25,8 @@ const VISION_PROBE = {
   image: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDz+iiivmD9yCiiigAooooAKKKKAP/Z',
 };
 
-// Why a call failed, which decides what happens next:
-//   rate: out of quota or rate limited, rest 10 minutes. overload: a server hiccup or timeout,
-//   rest 2 minutes. missing: no such model here, rest 6 hours. fatal: the request or the
-//   account is the problem, so another model would fail the same way.
-export function classifyError(error) {
-  const status = Number(error?.status) || 0, code = String(error?.code || '').toLowerCase();
-  const text = `${error?.message || ''} ${error?.detail || ''}`;
-  if (status === 429 || code === 'resource_exhausted' || /quota|exhaust|rate.?limit|too many requests/i.test(text)) return 'rate';
-  if (status === 404 || code === 'not_found' || /model\b.*\b(not found|unavailable|unsupported|unknown)|(unknown|invalid|unsupported) model/i.test(text)) return 'missing';
-  if ([400, 401, 403].includes(status) || ['invalid_argument', 'unauthenticated', 'permission_denied', 'failed_precondition'].includes(code)) return 'fatal';
-  return 'overload';
-}
-
 // A request the server could not read in this shape, as opposed to one it refused.
 const shapeRejected = error => Number(error?.status) === 400 || ['invalid_argument', 'unimplemented'].includes(String(error?.code || '').toLowerCase());
-
-// Quick, cheap models first: a pet's chat does not need a deep thinker.
-const quickness = label => (/flash|hydrogen|lite|mini|nano/i.test(label) ? 2 : 0) + (/\((low|minimal)\)/i.test(label) ? 1 : 0) - (/\((x?high|max)\)/i.test(label) ? 1 : 0);
-
-// The models to try, in order: the one chosen in settings, then other Gemini models that still
-// have quota, quick ones first. Resting models wait their turn, unless every one of them is resting.
-export function candidateModels(configs, selected, cooldowns, now) {
-  const restingUntil = model => cooldowns.get(model.id)?.until || 0;
-  const others = configs
-    .filter(model => model !== selected && model.id !== selected?.id && modelFamily(model.label) === 'gemini')
-    .sort((a, b) => quickness(b.label) - quickness(a.label) || (b.remaining ?? 1) - (a.remaining ?? 1));
-  const order = [selected, ...others].filter(model => model && model.remaining !== 0);
-  const ready = order.filter(model => restingUntil(model) <= now);
-  if (ready.length) return ready;
-  // Nobody is awake: wake the one closest to waking rather than give up.
-  return order.sort((a, b) => restingUntil(a) - restingUntil(b)).slice(0, 1);
-}
 
 const RULES = {
   en: `You are chatting with the user in a little chat window floating beside you. Stay in character as Hagemi and call the user "big cat".
@@ -137,10 +107,9 @@ export async function lookWithAgy({ prompt, image, model, tmpDir, run = execFile
 }
 
 export class Chat {
-  constructor({ ls, models, getSettings, getLanguage, getFacts = () => [], tmpDir, now = Date.now, log = () => {}, onChange = () => {}, look = lookWithAgy, onLook = () => {} }) {
-    Object.assign(this, { ls, models, getSettings, getLanguage, getFacts, tmpDir, now, log, onChange, look, onLook });
+  constructor({ ls, models, getSettings, getLanguage, getFacts = () => [], tmpDir, now = Date.now, log = () => {}, onChange = () => {}, look = lookWithAgy, onLook = () => {}, cooldowns = new Map() }) {
+    Object.assign(this, { ls, models, getSettings, getLanguage, getFacts, tmpDir, now, log, onChange, look, onLook, cooldowns });
     this.messages = [];
-    this.cooldowns = new Map();
     // model id -> whether it really sees inline pictures, learned once per run.
     this.vision = new Map();
     this.busy = false;
@@ -148,9 +117,9 @@ export class Chat {
     this.chosenModel = '';
   }
 
-  // Who answers next, as the header shows it: the last model that did, until settings pick another.
+  // Who answers next, as the header shows it: the last model that did, until another is put first.
   get model() {
-    const chosen = this.getSettings().ai.model;
+    const chosen = this.getSettings().ai.models[0] || '';
     if (chosen !== this.chosenModel) { this.chosenModel = chosen; this.activeModel = ''; }
     return this.activeModel || this.models.resolve(chosen)?.label || chosen;
   }
@@ -183,9 +152,9 @@ export class Chat {
     try {
       await this.models.refresh().catch(() => {});
       const settings = this.getSettings();
-      const selected = this.models.resolve(settings.ai.model);
-      const wanted = selected?.label || settings.ai.model;
-      const candidates = candidateModels(this.models.configs, selected, this.cooldowns, this.now());
+      const listed = resolveList(this.models, settings.ai.models);
+      const wanted = listed[0]?.label || settings.ai.models[0];
+      const candidates = candidateModels(this.models.configs, listed, this.cooldowns, this.now(), { others: settings.ai.fallbackToOthers });
       if (!candidates.length) return this.fail('chat_error_none');
       for (const model of candidates) {
         try {

@@ -23,7 +23,10 @@ export const DEFAULTS = Object.freeze({
   quota: Object.freeze({ lowAt: 0.25, criticalAt: 0.1, resetSoonMin: 20 }),
   ai: Object.freeze({
     enabled: true,
-    model: 'Gemini 4 Hydrogen (Low)',
+    // Tried in order for her comments and her chat: when one fails, the next answers.
+    models: Object.freeze(['Gemini 4 Hydrogen (Low)']),
+    // Once every listed model has failed, other Gemini models with quota may still answer.
+    fallbackToOthers: true,
     minIntervalMin: 2,
     maxPerHour: 30,
     maxPerDay: 300,
@@ -41,6 +44,13 @@ const number = (value, low, high, fallback) => {
   return Number.isFinite(parsed) ? Math.min(high, Math.max(low, parsed)) : fallback;
 };
 const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+export const MAX_MODELS = 8;
+// Model names in order, each once; an empty or unreadable list keeps what was there.
+const names = (value, fallback) => {
+  if (!Array.isArray(value)) return fallback;
+  const list = [...new Set(value.filter(name => typeof name === 'string').map(name => name.trim().slice(0, 80)).filter(Boolean))].slice(0, MAX_MODELS);
+  return list.length ? list : fallback;
+};
 // Where she sits, as fractions of the view, and the edge she is docked to if any.
 const place = (value, fallback) => (value === null ? null : value && Number.isFinite(value.x) && Number.isFinite(value.y)
   ? { x: number(value.x, 0, 1, 0.8), y: number(value.y, 0, 1, 0.8), ...(value.dock === 'left' || value.dock === 'right' ? { dock: value.dock } : {}) } : fallback);
@@ -53,7 +63,10 @@ const V1_AI_DEFAULTS = { minIntervalMin: 10, maxPerHour: 4, maxPerDay: 24, daily
 const RETIRED_MODELS = ['Gemini 3.8 Flash (Low)'];
 function migrate(saved) {
   const ai = { ...saved.ai };
-  if (RETIRED_MODELS.includes(ai.model)) delete ai.model;
+  // Before the list, there was one model.
+  if (typeof ai.model === 'string' && !Array.isArray(ai.models) && !RETIRED_MODELS.includes(ai.model)) ai.models = [ai.model];
+  delete ai.model;
+  if (Array.isArray(ai.models)) ai.models = ai.models.filter(name => !RETIRED_MODELS.includes(name));
   if (!(saved.version >= SETTINGS_VERSION)) for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
   return { ...saved, ai };
 }
@@ -63,7 +76,7 @@ function changedFrom(defaults, value) {
   const out = {};
   for (const [key, current] of Object.entries(value)) {
     const fallback = defaults[key];
-    if (current && typeof current === 'object' && fallback && typeof fallback === 'object') {
+    if (current && typeof current === 'object' && fallback && typeof fallback === 'object' && !Array.isArray(current)) {
       const nested = changedFrom(fallback, current);
       if (Object.keys(nested).length) out[key] = nested;
     } else if (JSON.stringify(current) !== JSON.stringify(fallback)) out[key] = current;
@@ -97,7 +110,8 @@ export function sanitize(input = {}, base = DEFAULTS) {
     },
     ai: {
       enabled: bool(ai.enabled, base.ai.enabled),
-      model: typeof ai.model === 'string' && ai.model.trim() ? ai.model.trim().slice(0, 80) : base.ai.model,
+      models: names(ai.models, [...base.ai.models]),
+      fallbackToOthers: bool(ai.fallbackToOthers, base.ai.fallbackToOthers),
       minIntervalMin: number(ai.minIntervalMin, 1, 1440, base.ai.minIntervalMin),
       maxPerHour: number(ai.maxPerHour, 0, 60, base.ai.maxPerHour),
       maxPerDay: number(ai.maxPerDay, 0, 500, base.ai.maxPerDay),

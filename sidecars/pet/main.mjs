@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
 import { Chat } from './lib/chat.mjs';
+import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
 import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
@@ -36,6 +37,8 @@ const budget = new Budget(join(dataDir, 'budget.json'));
 const ls = new LanguageServer();
 const models = new ModelResolver(ls);
 const stats = new SessionStats({ ls });
+// Models resting after a failure, shared so a model that just failed a chat is not asked for a comment.
+const cooldowns = new Map();
 
 let appLanguage = 'en';
 let facts = { running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, connected: false };
@@ -103,7 +106,7 @@ const desktop = new DesktopPet({
   onChange: placeHer,
 });
 const chat = new Chat({
-  ls, models, log,
+  ls, models, log, cooldowns,
   getSettings: () => settings.value,
   getLanguage: language,
   getFacts: chatFacts,
@@ -113,12 +116,16 @@ const chat = new Chat({
   onLook: (looking, conversationId) => monitor.ignoreNew(looking, conversationId),
 });
 const brain = new Brain({
-  ls, budget, models, log,
+  ls, budget, models, log, cooldowns,
   getSettings: () => settings.value,
   getLanguage: language,
   getPresence: () => presence,
-  // Comments are paid for by their own model, not by the one selected for the agent.
-  getQuotaLevel: () => levelForModel(allBuckets, models.resolve(settings.value.ai.model)?.label || settings.value.ai.model),
+  // Comments are paid for by their own models, not by the one selected for the agent: she stops
+  // only once every model she may use is low.
+  getQuotaLevel: () => {
+    const levels = settings.value.ai.models.map(name => levelForModel(allBuckets, models.resolve(name)?.label || name)).filter(level => level != null);
+    return levels.length ? Math.max(...levels) : null;
+  },
   say: (result, trigger) => {
     pets.broadcast({ t: 'say', text: result.text, mood: result.mood, ai: result.ai, force: trigger === 'greet' });
     if (process.env.HAGEMI_DEBUG) log(`${trigger}${result.ai ? ' (ai)' : ''}: ${result.text}`);
@@ -444,6 +451,12 @@ function onPetMessage(message, from) {
     case 'chat_clear':
       chat.clear();
       break;
+    case 'chat_model': {
+      // Picked in the chat window: it goes to the top of the list and answers from the next turn.
+      const label = String(message.model || '').trim().slice(0, 80);
+      if (label) changeSettings({ ai: { models: promote(settings.value.ai.models, label) } });
+      break;
+    }
     case 'desktop':
       desktopAction(String(message.action));
       break;
@@ -460,13 +473,10 @@ function onPetMessage(message, from) {
       pets.post(from, { t: 'art', name: message.name, data: readArt(message.name) });
       break;
     case 'settings': {
-      const before = settings.value.language;
       // The desktop window is switched on and off through desktopAction, so it can wave goodbye.
       const { desktopFloat, ...change } = message.patch || {};
-      settings.patch(change);
-      if (settings.value.language !== before) pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+      changeSettings(change);
       if (typeof desktopFloat === 'boolean' && desktopFloat !== settings.value.desktopFloat) desktopAction(desktopFloat ? 'resume' : 'pause');
-      publishFacts();
       break;
     }
     case 'presence':
@@ -490,6 +500,18 @@ function onPetMessage(message, from) {
     default:
       break;
   }
+}
+
+// Every window hears about a new language or model list: the pane and the desktop window each
+// have their own settings form and chat header.
+function changeSettings(change) {
+  const before = settings.value;
+  settings.patch(change);
+  const after = settings.value;
+  const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
+  if (after.language !== before.language || modelsChanged) pets.broadcast({ t: 'settings', settings: after, ui: ui() });
+  if (modelsChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
+  publishFacts();
 }
 
 async function sendModelChoices(target) {

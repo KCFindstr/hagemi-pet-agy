@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { pickLine } from './lines.mjs';
 import { buildPrompt, estimateTokens, parseReply, scrub } from './persona.mjs';
 import { CHATTINESS, REACTIONS } from './director.mjs';
+import { candidateModels, classifyError, COOLDOWN_MS, resolveList } from './fallback.mjs';
 
 const MINUTE = 60000, HOUR = 3600000;
 const FAILURE_BACKOFF_MS = [2, 5, 15, 30, 60].map(minutes => minutes * MINUTE);
@@ -88,8 +89,8 @@ export class ModelResolver {
 }
 
 export class Brain {
-  constructor({ ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now = Date.now, random = Math.random, say, log = () => {} }) {
-    Object.assign(this, { ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now, random, say, log });
+  constructor({ ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now = Date.now, random = Math.random, say, log = () => {}, cooldowns = new Map() }) {
+    Object.assign(this, { ls, budget, models, getSettings, getLanguage, getPresence, getQuotaLevel, now, random, say, log, cooldowns });
     this.lastTrigger = new Map();
     this.lastBubbleAt = 0;
     this.inFlight = false;
@@ -153,9 +154,10 @@ export class Brain {
   async generate(trigger, context, language) {
     const { ai } = this.getSettings();
     await this.models.refresh().catch(() => {});
-    const model = this.models.resolve(ai.model);
-    if (!model) return null;
-    if (model.remaining != null && model.remaining <= ai.pauseBelowQuota) return null;
+    // The user's models in order, each skipped while it rests or its own quota is low.
+    const candidates = candidateModels(this.models.configs, resolveList(this.models, ai.models), this.cooldowns, this.now(), { others: ai.fallbackToOthers })
+      .filter(model => model.remaining == null || model.remaining > ai.pauseBelowQuota);
+    if (!candidates.length) return null;
     const { situation, facts } = this.describe(trigger, context, language);
     const prompt = buildPrompt({ language, situation, facts, recent: this.recent.slice(-2), personaExtra: ai.personaExtra });
     const key = createHash('sha1').update(`${language}|${situation}|${facts.slice(1).join('|')}`).digest('hex');
@@ -168,15 +170,24 @@ export class Brain {
     this.seen.set(key, this.now());
     if (this.seen.size > 200) this.seen.delete(this.seen.keys().next().value);
     try {
-      const response = await this.ls.call('GetModelResponse', { prompt, model: model.id }, 30000);
-      const parsed = parseReply(response.response, language);
-      this.budget.record(estimateTokens(prompt) + estimateTokens(response.response || ''));
-      this.failures = 0;
-      return parsed;
-    } catch (error) {
+      for (const model of candidates) {
+        try {
+          const response = await this.ls.call('GetModelResponse', { prompt, model: model.id }, 30000);
+          const parsed = parseReply(response.response, language);
+          this.budget.record(estimateTokens(prompt) + estimateTokens(response.response || ''));
+          this.cooldowns.delete(model.id);
+          this.failures = 0;
+          return parsed;
+        } catch (error) {
+          const kind = classifyError(error);
+          this.log(`ai: ${model.label} failed (${kind}): ${error.message}`);
+          // The account or the request is the problem: every other model would fail the same way.
+          if (kind === 'fatal') break;
+          this.cooldowns.set(model.id, { until: this.now() + COOLDOWN_MS[kind], kind });
+        }
+      }
       this.retryAt = this.now() + FAILURE_BACKOFF_MS[Math.min(this.failures, FAILURE_BACKOFF_MS.length - 1)];
       this.failures++;
-      this.log(`ai failed: ${error.message}`);
       return null;
     } finally {
       this.inFlight = false;

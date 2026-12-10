@@ -47,7 +47,7 @@ The agents row adds how long the longest turn has run, once it passes a minute. 
 
 ### Chat
 
-`lib/chat.mjs` keeps the last 20 messages in memory and sends them to `GetModelResponse` as one `prompt`, the shape her comments already use, after a system part with her persona and a few live facts (time, agents, quota, and the chat title unless _What she can see_ is minimal). A server may drop request fields it does not know without an error, so a screenshot is sent inline (`media`) only to a model that first named the colour of a small red test square; that probe runs once per model per run, and its result is logged. Otherwise the look goes to `agy -p` in plan mode, with the image in a temporary folder. Models are tried in order: the one selected for AI comments, then other Gemini models with quota left. A 429 rests a model for 10 minutes, a 5xx or timeout for 2, a 404 for 6 hours; 400, 401 and 403 fail at once. When every model is resting, the one that wakes soonest is tried anyway. Screenshots come from Electron's `desktopCapturer` on the desktop (her window fades out first) or `Page.captureScreenshot` over the app window; the pane cannot take one. The sidecar ignores the conversation `agy` creates while it looks, by its id and by anything new until one poll after the look.
+`lib/chat.mjs` keeps the last 20 messages in memory and sends them to `GetModelResponse` as one `prompt`, the shape her comments already use, after a system part with her persona and a few live facts (time, agents, quota, and the chat title unless _What she can see_ is minimal). A server may drop request fields it does not know without an error, so a screenshot is sent inline (`media`) only to a model that first named the colour of a small red test square; that probe runs once per model per run, and its result is logged. Otherwise the look goes to `agy -p` in plan mode, with the image in a temporary folder. Models are tried in order (`lib/fallback.mjs`, shared with her comments): the user's `ai.models` list, then, unless `ai.fallbackToOthers` is off, other Gemini models with quota left. Comments and chat share one cooldown map. A 429 rests a model for 10 minutes, a 5xx or timeout for 2, a 404 for 6 hours; 400, 401 and 403 fail at once. When every model is resting, the one that wakes soonest is tried anyway. Screenshots come from Electron's `desktopCapturer` on the desktop (her window fades out first) or `Page.captureScreenshot` over the app window; the pane cannot take one. The sidecar ignores the conversation `agy` creates while it looks, by its id and by anything new until one poll after the look.
 
 ### Compaction
 
@@ -152,12 +152,12 @@ A model call has to pass every check below. Small moments stay scripted and free
 
 | Limit | Default | Setting |
 | --- | --- | --- |
-| Model | `Gemini 4 Hydrogen (Low)` | any model in your list |
+| Models, tried in order | `Gemini 4 Hydrogen (Low)`, then other Gemini models | ordered list; extras can be turned off |
 | Which moments | finished turns, failures, subagents, quota changes, late nights and more, scaled by chattiness | chattiness |
 | Minimum gap between calls | 2 minutes | yes |
 | Calls per hour / per day | 30 / 300 | yes |
 | Estimated tokens per day, including prompts and replies | 200,000 | yes |
-| Pause when the comment model's quota is low | below 10% | yes |
+| Skip a model whose quota is low | below 10% | yes |
 | Excerpts sent with each call | up to about 200 user characters and 1,000 agent characters, scrubbed first | context level |
 | Only when you are looking | window focused and visible | yes |
 | The same situation twice | never within 6 hours | |

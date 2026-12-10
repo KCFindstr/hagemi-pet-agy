@@ -15,6 +15,8 @@ function harness(overrides = {}) {
       ] };
       calls.push({ method, body });
       if (overrides.fail) throw new Error('offline');
+      const failure = overrides.failures?.[body.model];
+      if (failure) throw failure;
       return { response: overrides.reply ?? 'smug|Extremely well done, nya.' };
     },
   };
@@ -65,7 +67,7 @@ test('nobody watching, no tokens', async () => {
 test('the 10% quota cutoff applies to both the bucket and the model itself', async () => {
   for (const source of ['quotaLevel', 'modelQuota']) {
     for (const level of [0.09, 0.1, 0.101]) {
-      const { brain, calls, said } = harness({ [source]: level });
+      const { brain, calls, said } = harness({ [source]: level, settings: { ai: { fallbackToOthers: false } } });
       await brain.consider('turn_done_big', context);
       assert.equal(modelCalls(calls).length, level > 0.1 ? 1 : 0, `${source}: ${level}`);
       assert.equal(said[0].ai, level > 0.1);
@@ -107,8 +109,29 @@ test('the same situation is not asked about twice', async () => {
   assert.equal(modelCalls(calls).length, 1);
 });
 
+test('a low model hands the comment to the next one in the list', async () => {
+  const { brain, calls } = harness({ modelQuota: 0.05 });
+  await brain.consider('turn_done_big', context);
+  assert.deepEqual(modelCalls(calls).map(c => c.body.model), ['MODEL_HIGH']);
+});
+
+test('comments walk the user\'s list, share rests with the chat, and stop on an account error', async () => {
+  const cooldowns = new Map();
+  const rate = Object.assign(new Error('GetModelResponse returned 429'), { status: 429 });
+  const { brain, calls } = harness({ failures: { MODEL_CLAUDE: rate }, settings: { ai: { models: ['Claude Opus 5.5 (Low)', 'Gemini 3.8 Flash (High)'], fallbackToOthers: false } } });
+  brain.cooldowns = cooldowns;
+  const result = await brain.consider('turn_done_big', context);
+  assert.equal(result.ai, true);
+  assert.deepEqual(modelCalls(calls).map(c => c.body.model), ['MODEL_CLAUDE', 'MODEL_HIGH']);
+  assert.equal(cooldowns.get('MODEL_CLAUDE').kind, 'rate', 'resting where the chat can see it');
+  const denied = Object.assign(new Error('GetModelResponse returned 403'), { status: 403 });
+  const locked = harness({ failures: { MODEL_LOW: denied } });
+  await locked.brain.consider('turn_done_big', context);
+  assert.deepEqual(modelCalls(locked.calls).map(c => c.body.model), ['MODEL_LOW'], 'a 403 would fail on every model');
+});
+
 test('failures fall back to a scripted line and back off', async () => {
-  const { brain, calls, said, advance } = harness({ fail: true });
+  const { brain, calls, said, advance } = harness({ fail: true, settings: { ai: { fallbackToOthers: false } } });
   const first = await brain.consider('turn_done_big', { ...context, title: 'a' });
   assert.equal(first.ai, false);
   assert.equal(said.length, 1);

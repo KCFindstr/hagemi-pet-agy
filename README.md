@@ -117,7 +117,7 @@ She follows Antigravity's language by default, or you can pick one.
 
 Right-click her and choose **💬 Chat with Hagemi…**. Ask about your quota, your agents, or nothing in particular. She remembers the last 20 messages until you clear the chat. While she thinks she strikes a thinking pose, and she hops when she answers.
 
-- **It uses your Antigravity models,** so there is no API key. She starts with the model you picked for AI comments. If it is out of quota, rate-limited or overloaded, she switches to another one by herself and tells you who answered.
+- **It uses your Antigravity models,** so there is no API key. She tries the models in your list (**Settings → AI**) in order. If one is out of quota, rate-limited or overloaded, the next one takes over the whole conversation, and she tells you who answered. Click the model name in the chat header to switch at once; it moves to the top of your list.
 - **📷 Look at screen** sends her a picture of your screen with the next message. It works when she floats on your desktop or over the app window. From inside the side pane she cannot see out.
 - **Enter** sends, **Shift+Enter** starts a new line and **Esc** closes. Clicking elsewhere leaves the chat open, so you can read code while you talk.
 
@@ -190,10 +190,10 @@ Most of what she says is written by hand. For bigger moments, like a finished jo
 
 The defaults are generous but capped:
 
-- **Model:** Gemini 4 Hydrogen (Low). You can pick any model in your list.
+- **Models:** Gemini 4 Hydrogen (Low). Under **Settings → AI** you can list several models in the order to try them, for comments and chat alike. When one is out of quota (it rests 10 minutes), overloaded (2 minutes) or gone (6 hours), the next one answers. A sign-in or request error stops at once instead. After your list, she tries other Gemini models with quota left, unless you turn that off.
 - **How often:** at most one comment every 2 minutes, 30 an hour and 300 a day.
 - **Token budget:** 200,000 a day (estimated, including prompts and replies).
-- **When:** only while the Antigravity window is in front, and never once that model's quota is below 10%.
+- **When:** only while the Antigravity window is in front. A model whose quota is below 10% is skipped.
 - **Repeats:** never the same situation twice within 6 hours.
 
 Turn AI off and she keeps every hand-written line.

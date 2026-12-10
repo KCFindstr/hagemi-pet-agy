@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+- Her AI models are now a list under **Settings → AI**, tried in order for both her comments and the chat. Drag to reorder (or Alt+↑/↓). When one is out of quota (it rests 10 minutes), overloaded (2 minutes) or unavailable (6 hours), the next one answers with the whole conversation; a sign-in or request error stops at once. After your list she tries other Gemini models with quota left, unless you turn that off. Your previously chosen model becomes the first entry.
+- Click the model name in the chat header to switch models at once. The chosen model moves to the top of your list.
+- Fixed: changing the model in settings did not update the chat header, and a failing model quietly fell back to Gemini 4 Hydrogen, so it looked as if the setting was ignored. The side pane and the desktop window now also pick up each other's model changes right away.
+- Her comments no longer stop when only the first model's quota is low; they move on to the next model in the list.
+
 ## 0.2.4
 
 - Her face in the chat header is framed better, with more of her ears and hair in view.
