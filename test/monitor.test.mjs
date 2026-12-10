@@ -1,15 +1,55 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { diffConversations, Monitor, parseConversations, toolCategory, TranscriptTail } from '../sidecars/pet/lib/monitor.mjs';
+import { diffConversations, Monitor, parseConversations, StepTail, toolCategory } from '../sidecars/pet/lib/monitor.mjs';
 
 const summary = (status, extra = {}) => ({
   status: `CASCADE_RUN_STATUS_${status}`, stepCount: 3, lastModifiedTime: '2026-11-03T08:00:00Z', lastUserInputTime: '2026-11-03T08:00:00Z',
   annotations: { title: 'Fix the bug' }, latestExecutorTerminationReason: 'EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL', ...extra,
 });
 const parse = map => parseConversations({ trajectorySummaries: map });
+
+const apiStep = (type, fields = {}, { status = 'DONE', createdAt = '2026-11-03T08:00:00Z', modelUsage } = {}) => ({
+  type: `CORTEX_STEP_TYPE_${type}`,
+  status: `CORTEX_STEP_STATUS_${status}`,
+  metadata: { createdAt, ...(modelUsage ? { modelUsage } : {}) },
+  ...fields,
+});
+
+const userStep = (text, extra = {}) => apiStep('USER_INPUT', {
+  userInput: { items: [{ text }], userResponse: text },
+}, extra);
+
+const compactStep = (extra = {}) => apiStep('USER_INPUT', {
+  userInput: {
+    items: [{ item: { slashCommand: { info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM' } } } }, { text: ' ' }],
+    userResponse: '/compact ',
+  },
+}, extra);
+
+const plannerStep = ({ tools = [], response = '', inputTokens = 0, cacheReadTokens = 0 } = {}, extra = {}) => apiStep('PLANNER_RESPONSE', {
+  plannerResponse: {
+    ...(response ? { response, modifiedResponse: response } : {}),
+    ...(tools.length ? { toolCalls: tools.map(name => ({ name })) } : {}),
+  },
+}, {
+  ...extra,
+  ...(inputTokens || cacheReadTokens ? { modelUsage: { inputTokens: String(inputTokens), cacheReadTokens: String(cacheReadTokens) } } : {}),
+});
+
+function fakeStepServer(stepsById) {
+  const offsets = [];
+  const ls = {
+    call: async (method, body) => {
+      assert.equal(method, 'GetCascadeTrajectorySteps');
+      offsets.push({ id: body.cascadeId, stepOffset: body.stepOffset });
+      const list = stepsById[body.cascadeId];
+      if (!list) throw Object.assign(new Error('GetCascadeTrajectorySteps returned 404'), { status: 404, code: 'not_found' });
+      const slice = list.slice(body.stepOffset || 0);
+      return slice.length ? { steps: slice } : {};
+    },
+  };
+  return { ls, offsets };
+}
 
 test('parseConversations normalizes the server shape', () => {
   const list = parse({
@@ -71,53 +111,167 @@ test('tools map to what she should be doing', () => {
   assert.equal(toolCategory('call_mcp_tool'), 'running');
 });
 
-const step = fields => `${JSON.stringify({ status: 'DONE', created_at: '2026-11-03T08:00:00Z', ...fields })}\n`;
-
-test('the transcript tail reports only what is new', async () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'transcript.jsonl');
-  writeFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\nfix it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>' }));
-  const tail = new TranscriptTail(file);
+test('the step tail reports only what is new', async () => {
+  const steps = [userStep('fix it')];
+  const { ls, offsets } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a');
   assert.deepEqual(await tail.read(), [], 'catching up on the first read reports nothing');
   assert.equal(tail.lastUserText, 'fix it');
+  assert.equal(tail.offset, 1);
 
-  appendFileSync(file, step({ type: 'PLANNER_RESPONSE', input_tokens: 1200, cache_read_tokens: 230000, tool_calls: [{ name: 'read_file' }, { name: 'manage_task' }] }));
+  steps.push(plannerStep({ tools: ['read_file', 'manage_task'], inputTokens: 1200, cacheReadTokens: 230000 }));
   const events = await tail.read();
   assert.deepEqual(events.map(e => e.name), ['read_file']);
   assert.equal(tail.toolCount, 1);
   assert.equal(tail.contextTokens, 231200, 'the context counts cached input too, not just the part the cache missed');
+  assert.equal(offsets.at(-1).stepOffset, 1);
 
-  appendFileSync(file, step({ type: 'GENERIC', source: 'MODEL', content: 'all done' }));
+  steps.push(plannerStep({ response: 'all done' }));
   await tail.read();
   assert.equal(tail.lastAgentText, 'all done');
 
-  appendFileSync(file, step({ type: 'ERROR_MESSAGE', status: 'ERROR' }));
+  steps.push(apiStep('ERROR_MESSAGE', { errorMessage: { error: {} } }, { status: 'DONE' }));
   assert.deepEqual((await tail.read()).map(e => e.type), ['step_error']);
   assert.equal(tail.errors, 1);
   assert.deepEqual(await tail.read(), []);
+
+  steps.push(apiStep('RUN_COMMAND', {}, { status: 'ERROR' }));
+  assert.deepEqual((await tail.read()).map(e => e.type), ['step_error']);
+  assert.equal(tail.errors, 2);
 });
 
 test('a turn that started after she arrived reports from its first step', async () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'transcript.jsonl');
-  const old = { created_at: '2026-11-03T07:00:00Z' }, fresh = { created_at: '2026-11-03T08:00:00Z' };
-  writeFileSync(file, step({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file' }], ...old }) + step({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command' }], ...fresh }));
-  const tail = new TranscriptTail(file, Date.parse('2026-11-03T07:59:00Z'));
+  const steps = [
+    plannerStep({ tools: ['read_file'] }, { createdAt: '2026-11-03T07:00:00Z' }),
+    plannerStep({ tools: ['run_command'] }, { createdAt: '2026-11-03T08:00:00Z' }),
+  ];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a', { since: Date.parse('2026-11-03T07:59:00Z') });
   assert.deepEqual((await tail.read()).map(e => e.name), ['run_command']);
 });
 
-test('a half-written line waits for the rest of itself', async () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'transcript.jsonl');
-  writeFileSync(file, step({ type: 'GENERIC', source: 'SYSTEM' }));
-  const tail = new TranscriptTail(file);
-  await tail.read();
-  const line = step({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command' }] });
-  appendFileSync(file, line.slice(0, 20));
+test('in-progress steps wait until final without duplicating or missing transitions', async () => {
+  const steps = [
+    userStep('run tests'),
+    apiStep('PLANNER_RESPONSE', {}, { status: 'RUNNING' }),
+  ];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a', { since: 0 });
   assert.deepEqual(await tail.read(), []);
-  appendFileSync(file, line.slice(20));
+  assert.equal(tail.offset, 1, 'waits at the running step');
+
+  // The planner step finishes with a tool call, and the command step starts running.
+  steps[1] = plannerStep({ tools: ['run_command'], inputTokens: 500, cacheReadTokens: 10000 });
+  steps.push(apiStep('GENERIC', {}, { status: 'RUNNING' }));
   assert.deepEqual((await tail.read()).map(e => e.name), ['run_command']);
+  assert.equal(tail.contextTokens, 10500);
+  assert.equal(tail.offset, 2, 'advanced past the finished planner step, waiting on the running command');
+
+  // While the background command is still running, a later step finishes.
+  steps.push(plannerStep({ response: 'Waiting for command.' }));
+  assert.deepEqual(await tail.read(), []);
+  assert.equal(tail.lastAgentText, 'Waiting for command.');
+  assert.equal(tail.offset, 2);
+
+  // Reading again does not re-ingest step 3, and when step 2 fails it is caught and offset catches up.
+  assert.deepEqual(await tail.read(), []);
+  steps[2] = apiStep('RUN_COMMAND', {}, { status: 'ERROR' });
+  assert.deepEqual((await tail.read()).map(e => e.type), ['step_error']);
+  assert.equal(tail.offset, 4);
+  assert.equal(tail.seen.size, 0);
 });
 
-test('a missing transcript is quiet', async () => {
-  assert.deepEqual(await new TranscriptTail(join(tmpdir(), 'hagemi-does-not-exist.jsonl')).read(), []);
+test('a long-lived background step does not pin the offset past a few steps', async () => {
+  const steps = [apiStep('RUN_COMMAND', {}, { status: 'RUNNING' })];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a', { since: 0 });
+  await tail.read();
+  assert.equal(tail.offset, 0);
+
+  for (let i = 0; i < 5; i++) steps.push(apiStep('VIEW_FILE'));
+  await tail.read();
+  assert.equal(tail.offset, 0, 'still tracks the running step within the lag window');
+
+  steps.push(apiStep('VIEW_FILE'), apiStep('VIEW_FILE'));
+  await tail.read();
+  assert.equal(tail.offset, 8, 'drops the lingering running step past the cap and drains already-seen steps');
+  assert.equal(tail.seen.size, 0);
+});
+
+test('unexpected step fetch failures log once and recover, while not_found stays quiet', async () => {
+  const logged = [];
+  let mode = 'unimplemented';
+  const ls = {
+    call: async method => {
+      if (method === 'GetAllCascadeTrajectories') return { trajectorySummaries: { a: summary('RUNNING', { stepCount: 1 }) } };
+      if (mode === 'unimplemented') throw Object.assign(new Error('GetCascadeTrajectorySteps returned 404'), { status: 404, code: 'unimplemented' });
+      if (mode === 'not_found') throw Object.assign(new Error('GetCascadeTrajectorySteps returned 404'), { status: 404, code: 'not_found' });
+      return { steps: [userStep('hi')] };
+    },
+  };
+  const monitor = new Monitor({ ls, onEvent() {}, log: msg => logged.push(msg) });
+  await monitor.poll();
+  await monitor.poll();
+  assert.equal(logged.length, 1, 'logs a broken RPC once instead of spamming every poll');
+  assert.match(logged[0], /steps:/);
+
+  mode = 'ok';
+  await monitor.poll();
+  mode = 'not_found';
+  await monitor.poll();
+  assert.equal(logged.length, 1, 'a missing trajectory stays quiet');
+
+  mode = 'unimplemented';
+  await monitor.poll();
+  assert.equal(logged.length, 2, 'a later failure after recovery is logged again');
+});
+
+test('userInputText spaces structured mentions when falling back to items', async () => {
+  const steps = [apiStep('USER_INPUT', {
+    userInput: {
+      items: [
+        { item: { slashCommand: { info: { name: 'swarm' } } } },
+        { text: 'follow' },
+        { item: { conversation: { title: 'Design Spec' } } },
+        { text: 'now' },
+      ],
+    },
+  })];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a');
+  await tail.read();
+  assert.equal(tail.lastUserText, '/swarm follow Design Spec now');
+});
+
+test('a rewound conversation re-anchors, while a one-step summary lag does not', async () => {
+  const steps = [userStep('first'), plannerStep({ tools: ['read_file'] }), plannerStep({ response: 'done' })];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a');
+  await tail.read(2);
+  assert.equal(tail.offset, 3);
+
+  // Summary stepCount still at 2 (same as lastKnownSteps): not a rewind.
+  assert.deepEqual(await tail.read(2), []);
+  assert.equal(tail.offset, 3);
+
+  // Real rewind: conversation shrinks to 1 step and starts a fresh tool call.
+  steps.length = 1;
+  steps.push(plannerStep({ tools: ['edit_file'] }, { createdAt: '2026-11-03T08:01:00Z' }));
+  const events = await tail.read(1, Date.parse('2026-11-03T08:00:30Z'));
+  assert.deepEqual(events.map(e => e.name), ['edit_file']);
+  assert.equal(tail.offset, 2);
+});
+
+test('a missing conversation is quiet and does not prime early', async () => {
+  const stepsById = {};
+  const { ls } = fakeStepServer(stepsById);
+  const tail = new StepTail(ls, 'missing');
+  assert.deepEqual(await tail.read(), []);
+  assert.equal(tail.primed, false);
+
+  stepsById.missing = [plannerStep({ tools: ['read_file'] })];
+  assert.deepEqual(await tail.read(), [], 'first successful read still acts as baseline');
+  assert.equal(tail.primed, true);
 });
 
 test('the monitor reports facts from a poll', async () => {
@@ -128,7 +282,7 @@ test('the monitor reports facts from a poll', async () => {
     { trajectorySummaries: { a: summary('RUNNING'), s: summary('RUNNING', { trajectoryMetadata: { parentConversationId: 'a' } }) } },
   ];
   const fakeTail = { read: async () => [{ type: 'tool', name: 'edit_file', category: 'writing' }], toolCount: 1, contextTokens: 0, lastTool: 'edit_file' };
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir: tmpdir(), onEvent: e => events.push(e), now: () => now, tailFactory: () => fakeTail });
+  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent: e => events.push(e), now: () => now, tailFactory: () => fakeTail });
   await monitor.poll();
   now += 2500;
   await monitor.poll();
@@ -145,7 +299,7 @@ test('the monitor reports facts from a poll', async () => {
 
 test('waiting on the user shows up in the facts', async () => {
   const response = { trajectorySummaries: { a: summary('RUNNING', { waitingSteps: [{}] }) } };
-  const monitor = new Monitor({ ls: { call: async () => response }, brainDir: tmpdir(), onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
+  const monitor = new Monitor({ ls: { call: async () => response }, onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
   assert.equal(monitor.facts().waiting, true);
 });
@@ -163,7 +317,7 @@ test('the status panel follows the running chat, else the one you last looked at
       recent: summary('RUNNING', { stepCount: 14, lastModifiedTime: at('21'), lastUserInputStepIndex: 9 }),
     } },
   ];
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir: tmpdir(), onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
+  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
   assert.deepEqual(monitor.facts().focus, { id: 'old', steps: 40, turnSteps: 9, running: false }, 'viewed after the other one changed, subagents never count');
   await monitor.poll();
@@ -171,51 +325,105 @@ test('the status panel follows the running chat, else the one you last looked at
 });
 
 test('no conversations, no focus', async () => {
-  const monitor = new Monitor({ ls: { call: async () => ({ trajectorySummaries: {} }) }, brainDir: tmpdir(), onEvent() {} });
+  const monitor = new Monitor({ ls: { call: async () => ({ trajectorySummaries: {} }) }, onEvent() {} });
   await monitor.poll();
   assert.equal(monitor.facts().focus, null);
 });
 
+test('first attach on a long conversation never fetches from step 0', async () => {
+  const seenOffsets = [];
+  const ls = {
+    call: async (method, body) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            near: summary('RUNNING', { stepCount: 5000, lastUserInputStepIndex: 4985 }),
+            far: summary('RUNNING', { stepCount: 5000, lastUserInputStepIndex: 4200 }),
+          },
+        };
+      }
+      seenOffsets.push({ id: body.cascadeId, offset: body.stepOffset });
+      return { steps: [userStep('hello'), plannerStep({ tools: ['read_file'] })] };
+    },
+  };
+  const events = [];
+  const monitor = new Monitor({ ls, onEvent: e => events.push(e) });
+  await monitor.poll();
+  assert.deepEqual(seenOffsets, [
+    { id: 'near', offset: 4985 },
+    { id: 'far', offset: 4960 },
+  ]);
+  assert.deepEqual(events, [], 'first poll warms up state without firing historical events');
+});
+
 test('/compact is reported as it starts, and once per turn', async () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'transcript.jsonl');
-  writeFileSync(file, step({ type: 'GENERIC', source: 'SYSTEM' }));
-  const tail = new TranscriptTail(file);
+  const steps = [apiStep('SYSTEM_MESSAGE')];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a');
   await tail.read();
-  appendFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>' }));
+
+  // Structured slashCommand item (as Antigravity UI sends).
+  steps.push(compactStep());
   assert.deepEqual((await tail.read()).map(e => `${e.type}:${e.phase}`), ['compact:start']);
-  appendFileSync(file, step({ type: 'CHECKPOINT' }));
+  steps.push(apiStep('CHECKPOINT'));
   assert.deepEqual(await tail.read(), [], 'the checkpoint that finishes it says nothing new');
   assert.equal(tail.turnCompacted, true);
   assert.equal(tail.toolCount, 0);
-  // The agent compacting by itself mid-turn is reported when the checkpoint lands.
-  appendFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\nrefactor everything\n</USER_REQUEST>' }));
-  appendFileSync(file, step({ type: 'CHECKPOINT' }) + step({ type: 'CHECKPOINT' }));
-  assert.deepEqual((await tail.read()).map(e => `${e.type}:${e.phase}`), ['compact:auto']);
-  // A request that merely mentions it is not the command.
-  appendFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\nwhat does /compact do?\n</USER_REQUEST>' }));
+
+  // Plain-text /compact also triggers start.
+  steps.push(userStep('/compact focus on tests'));
+  assert.deepEqual((await tail.read()).map(e => `${e.type}:${e.phase}`), ['compact:start']);
+  steps.push(apiStep('CHECKPOINT'));
   assert.deepEqual(await tail.read(), []);
+
+  // The agent compacting by itself mid-turn is reported when the checkpoint lands.
+  steps.push(userStep('refactor everything'));
+  steps.push(apiStep('CHECKPOINT'), apiStep('CHECKPOINT'));
+  assert.deepEqual((await tail.read()).map(e => `${e.type}:${e.phase}`), ['compact:auto']);
+
+  // A request that merely mentions it is not the command.
+  steps.push(userStep('what does /compact do?'));
+  assert.deepEqual(await tail.read(), []);
+
+  // A cleared ERROR_MESSAGE from old history is ignored, while an active one counts.
+  steps.push(apiStep('ERROR_MESSAGE', {}, { status: 'CLEARED' }));
+  assert.deepEqual(await tail.read(), []);
+  assert.equal(tail.errors, 0);
 });
 
-function transcriptDir() {
-  const brainDir = mkdtempSync(join(tmpdir(), 'hagemi-brain-'));
-  const folder = join(brainDir, 'a', '.system_generated', 'logs');
-  mkdirSync(folder, { recursive: true });
-  return { brainDir, file: join(folder, 'transcript.jsonl') };
+function mockMonitorServer(responses, stepsById) {
+  return {
+    call: async (method, body) => {
+      if (method === 'GetAllCascadeTrajectories') return responses.shift();
+      if (method === 'GetCascadeTrajectorySteps') {
+        const list = stepsById[body.cascadeId] || [];
+        const slice = list.slice(body.stepOffset || 0);
+        return slice.length ? { steps: slice } : {};
+      }
+      throw new Error(`unexpected method: ${method}`);
+    },
+  };
 }
 
 test('a /compact that starts and finishes between two polls is still caught', async () => {
-  const { brainDir, file } = transcriptDir();
   const now = Date.parse('2026-11-03T08:00:05Z');
-  writeFileSync(file, step({ type: 'GENERIC', source: 'MODEL', content: 'earlier', created_at: '2026-11-03T07:00:00Z' }));
+  const steps = [
+    userStep('earlier', { createdAt: '2026-11-03T07:00:00Z' }),
+    plannerStep({ response: 'earlier reply' }, { createdAt: '2026-11-03T07:00:01Z' }),
+    apiStep('SYSTEM_MESSAGE', {}, { createdAt: '2026-11-03T07:00:02Z' }),
+  ];
   const responses = [
     { trajectorySummaries: { a: summary('IDLE', { stepCount: 3 }) } },
     { trajectorySummaries: { a: summary('IDLE', { stepCount: 5, lastModifiedTime: '2026-11-03T08:00:04Z' }) } },
     { trajectorySummaries: { a: summary('IDLE', { stepCount: 5, lastModifiedTime: '2026-11-03T08:00:04Z' }) } },
   ];
   const events = [];
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir, onEvent: e => events.push(e), now: () => now });
+  const monitor = new Monitor({ ls: mockMonitorServer(responses, { a: steps }), onEvent: e => events.push(e), now: () => now });
   await monitor.poll();
-  appendFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>', created_at: '2026-11-03T08:00:03Z' }) + step({ type: 'CHECKPOINT', created_at: '2026-11-03T08:00:04Z' }));
+  steps.push(
+    compactStep({ createdAt: '2026-11-03T08:00:03Z' }),
+    apiStep('CHECKPOINT', {}, { createdAt: '2026-11-03T08:00:04Z' }),
+  );
   await monitor.poll();
   assert.deepEqual(events.map(e => e.type), ['compact']);
   await monitor.poll();
@@ -223,27 +431,55 @@ test('a /compact that starts and finishes between two polls is still caught', as
 });
 
 test('a turn that only compacted ends without stomping the suitcase', async () => {
-  const { brainDir, file } = transcriptDir();
   let now = Date.parse('2026-11-03T08:00:00Z');
-  writeFileSync(file, '');
+  const steps = [userStep('old'), plannerStep({ response: 'old' }), apiStep('SYSTEM_MESSAGE')];
   const responses = [
     { trajectorySummaries: { a: summary('IDLE', { stepCount: 3 }) } },
     { trajectorySummaries: { a: summary('RUNNING', { stepCount: 4 }) } },
     { trajectorySummaries: { a: summary('IDLE', { stepCount: 5 }) } },
   ];
   const events = [];
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir, onEvent: e => events.push(e), now: () => now });
+  const monitor = new Monitor({ ls: mockMonitorServer(responses, { a: steps }), onEvent: e => events.push(e), now: () => now });
   await monitor.poll();
   now += 2000;
-  appendFileSync(file, step({ type: 'USER_INPUT', content: '<USER_REQUEST>\n/compact\n</USER_REQUEST>', created_at: '2026-11-03T08:00:01Z' }));
+  steps.push(compactStep({ createdAt: '2026-11-03T08:00:01Z' }));
   await monitor.poll();
   assert.equal(monitor.facts().category, 'compacting');
   now += 2000;
-  appendFileSync(file, step({ type: 'CHECKPOINT', created_at: '2026-11-03T08:00:03Z' }));
+  steps.push(apiStep('CHECKPOINT', {}, { createdAt: '2026-11-03T08:00:03Z' }));
   await monitor.poll();
   const end = events.find(e => e.type === 'turn_end');
   assert.equal(end.compactedOnly, true);
   assert.deepEqual(events.filter(e => e.type === 'compact').map(e => e.phase), ['start']);
+});
+
+test('turn_end carries userText, agentText, toolCount and errors from steps', async () => {
+  let now = Date.parse('2026-11-03T08:00:00Z');
+  const steps = [userStep('old')];
+  const responses = [
+    { trajectorySummaries: { a: summary('IDLE', { stepCount: 1 }) } },
+    { trajectorySummaries: { a: summary('RUNNING', { stepCount: 3 }) } },
+    { trajectorySummaries: { a: summary('IDLE', { stepCount: 4 }) } },
+  ];
+  const events = [];
+  const monitor = new Monitor({ ls: mockMonitorServer(responses, { a: steps }), onEvent: e => events.push(e), now: () => now });
+  await monitor.poll();
+  now += 2000;
+  steps.push(
+    userStep('fix the parser'),
+    plannerStep({ tools: ['read_file', 'edit_file'], inputTokens: 10000, cacheReadTokens: 400000 }),
+  );
+  await monitor.poll();
+  assert.ok(events.some(e => e.type === 'context_big' && e.tokens === 410000));
+  now += 3000;
+  steps.push(plannerStep({ response: 'Parser fixed and tests pass.' }));
+  await monitor.poll();
+  const end = events.find(e => e.type === 'turn_end');
+  assert.equal(end.userText, 'fix the parser');
+  assert.equal(end.agentText, 'Parser fixed and tests pass.');
+  assert.equal(end.toolCount, 2);
+  assert.equal(end.errors, 0);
+  assert.equal(end.compactedOnly, false);
 });
 
 test('conversations that appear while she looks at the screen herself are ignored for good', async () => {
@@ -253,7 +489,7 @@ test('conversations that appear while she looks at the screen herself are ignore
     { trajectorySummaries: { a: summary('IDLE'), look: summary('IDLE') } },
   ];
   const events = [];
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir: tmpdir(), onEvent: e => events.push(e), tailFactory: () => ({ read: async () => [] }) });
+  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent: e => events.push(e), tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
   monitor.ignoreNew(true);
   await monitor.poll();
@@ -270,7 +506,7 @@ test('a look that starts and ends between two polls is still ignored', async () 
     { trajectorySummaries: { a: summary('IDLE'), quick: summary('IDLE'), named: summary('RUNNING'), later: summary('RUNNING') } },
   ];
   const events = [];
-  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, brainDir: tmpdir(), onEvent: e => events.push(e), tailFactory: () => ({ read: async () => [] }) });
+  const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent: e => events.push(e), tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
   // The whole look happens here, with no poll in between.
   monitor.ignoreNew(true);

@@ -6,8 +6,7 @@
 
 ```
 Antigravity
-├── 语言服务器 ──┐  会话列表、额度、模型列表、模型调用耗时、一句话补全
-├── brain/*/transcript.jsonl ──┤  工具活动（从旁读取）
+├── 语言服务器 ──┐  会话列表、对话步骤、额度、模型列表、模型调用耗时、一句话补全
 │                ▼
 │        sidecars/pet/main.mjs   monitor → director → brain、stats
 │           │              │
@@ -19,13 +18,13 @@ Antigravity
 ```
 
 - **渲染：** 每个姿势是网格上的一张贴图。根据每张图的关键点生成柔性权重，让头发、耳朵、头和腿发生形变，再加上弹簧跟随和转头视差。尾巴沿着线稿切成独立图层，摆动时不会带着旁边的头发一起变形，被尾巴挡住的部分先用 [LaMa](https://huggingface.co/Carve/LaMa-ONNX) 补画，大多数姿势再用 [Animagine XL 4.0](https://huggingface.co/cagliostrolab/animagine-xl-4.0) 细化，尾巴摆动时宝石也会保留自己的描边。眨眼是手绘风格的贴片，通过同一张网格变形。姿势之间用短暂的交叉淡入切换。
-- **行为：** 代理运行时每 2 秒轮询一次，否则每 4 秒一次，并且只读取活跃对话日志的新增内容。窗口隐藏时暂停渲染。
+- **行为：** 代理运行时每 2 秒轮询一次，否则每 4 秒一次，并且只获取运行中对话的新步骤（`GetCascadeTrajectorySteps` 加 `stepOffset`）。还没完成的步骤会再次获取，直到完成，但最多往回 6 步，因为这个接口没有结束位置，而一个步骤可能带着整个文件。窗口隐藏时暂停渲染。
 - **点击判定：** 每个姿势都带一个简化的轮廓（`renderer/rig.js` 里的 `HAGEMI.silhouette`），用作点击区域的 `clip-path`。点击判定交给浏览器，所以即使下面是插件的跨域 iframe，点她也有效；点在她旁边则会穿过去。
 - **隔离：** 浮在窗口上时，桌宠运行在隔离环境和封闭的 Shadow Root 里，碰不到应用的 JavaScript 和样式，Sidecar 停止时也会干净地移除。在侧边窗格里，她有自己的页面。
 
 ### 她住在哪里
 
-Antigravity 文档提供了 Hook 和 Sidecar，但没有让插件在应用上层绘制的方式，而 Hook 会在代理循环里为每次工具调用启动一个进程。所以这个插件从旁读取活动，绝不会拖慢你的代理，并使用了未公开的本地接口：`GetAllCascadeTrajectories`、`RetrieveUserQuotaSummary`、`GetCascadeTrajectoryGeneratorMetadata`、`GetModelResponse` 等。
+Antigravity 文档提供了 Hook 和 Sidecar，但没有让插件在应用上层绘制的方式，而 Hook 会在代理循环里为每次工具调用启动一个进程。所以这个插件从旁读取活动，绝不会拖慢你的代理，并使用了未公开的本地接口：`GetAllCascadeTrajectories`、`GetCascadeTrajectorySteps`、`RetrieveUserQuotaSummary`、`GetCascadeTrajectoryGeneratorMetadata`、`GetModelResponse` 等。
 
 她可以出现在三个地方，由 Sidecar 自动选择：
 
@@ -44,7 +43,7 @@ Antigravity 文档提供了 Hook 和 Sidecar，但没有让插件在应用上层
 - **首字延迟：** 最近 8 次调用 `timeToFirstToken` 的中位数，因为偶尔一次启动慢很常见。
 - **步数：** 该对话中你最后一条消息之后的步数。
 
-代理一行在最长的一轮超过一分钟后，会附上它已经运行的时间。“上下文很大”的反应现在也计入缓存命中的输入：对话日志里的 `input_tokens` 只是没命中缓存的部分。
+代理一行在最长的一轮超过一分钟后，会附上它已经运行的时间。“上下文很大”的反应现在也计入缓存命中的输入：步骤里的 `inputTokens` 只是没命中缓存的部分。
 
 ### 聊天
 

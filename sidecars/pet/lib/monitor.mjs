@@ -1,9 +1,7 @@
 // Watches Antigravity conversations and turns their changes into events.
-// Polls cheaply: the session list, plus new bytes of the transcripts that are actually running.
+// Polls cheaply: the session list, plus only the new steps of conversations that are running.
 // Hooks would be the documented route, but they spawn a process per tool call inside the agent
 // loop. Reading from the side costs the agent nothing, so she can never slow it down.
-import { open, stat } from 'node:fs/promises';
-import { join } from 'node:path';
 
 const TOOL_CATEGORY = new Map(Object.entries({
   read_file: 'reading', view_file: 'reading', view_file_outline: 'reading', view_code_item: 'reading', view_content_chunk: 'reading',
@@ -76,19 +74,57 @@ export function diffConversations(previous, next, now) {
   return events;
 }
 
-const TAIL_WINDOW = 48 * 1024;
-const REQUEST = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
 const COMPACT_COMMAND = /^\/compact\b/i;
+// How many trailing steps to inspect on first attach so long conversations never pull their history.
+const TAIL_STEPS = 40;
+// Cap how far behind the tail a long-running background task can hold the step offset,
+// since GetCascadeTrajectorySteps has no end limit and re-fetches everything to the end.
+const MAX_PENDING_LAG = 6;
 // How long the tail of a chat that just finished is kept, so a quick command after it is told apart.
 const QUICK_LOOK_MS = 120000;
 
-export class TranscriptTail {
+const stepType = raw => String(raw || '').replace(/^CORTEX_STEP_TYPE_/, '');
+const stepStatus = raw => String(raw || '').replace(/^CORTEX_STEP_STATUS_/, '');
+const FINAL_STATUS = /^(?:DONE|ERROR|CANCELED|CLEARED)$/;
+const isFinal = raw => {
+  const status = stepStatus(raw);
+  return !status || FINAL_STATUS.test(status);
+};
+
+function userInputText(userInput) {
+  if (!userInput) return '';
+  if (typeof userInput.userResponse === 'string' && userInput.userResponse.trim()) return userInput.userResponse.trim();
+  let text = '';
+  for (const entry of userInput.items || []) {
+    let part = '';
+    if (typeof entry?.text === 'string') part = entry.text;
+    else if (entry?.item?.slashCommand?.info?.name) part = `/${entry.item.slashCommand.info.name}`;
+    else if (typeof entry?.item?.textBlock?.content === 'string') part = entry.item.textBlock.content;
+    else if (typeof entry?.item?.conversation?.title === 'string') part = entry.item.conversation.title;
+    if (!part) continue;
+    if (text && !/\s$/.test(text) && !/^\s/.test(part)) text += ' ';
+    text += part;
+  }
+  return text.trim();
+}
+
+function isCompactInput(userInput, text) {
+  if ((userInput?.items || []).some(entry => entry?.item?.slashCommand?.info?.name?.toLowerCase() === 'compact')) return true;
+  return COMPACT_COMMAND.test(text);
+}
+
+export class StepTail {
   // since: on the first read, steps older than this are context and report nothing.
-  constructor(file, since = Infinity) {
-    this.file = file;
+  constructor(ls, id, { offset = 0, since = Infinity, onError, onSuccess } = {}) {
+    this.ls = ls;
+    this.id = id;
+    this.offset = Math.max(0, Number(offset) || 0);
     this.since = since;
-    this.offset = null;
-    this.remainder = '';
+    this.onError = onError;
+    this.onSuccess = onSuccess;
+    this.primed = false;
+    this.seen = new Set();
+    this.lastKnownSteps = this.offset;
     this.lastTool = null;
     this.toolCount = 0;
     this.errors = 0;
@@ -98,67 +134,88 @@ export class TranscriptTail {
     // Compaction in the current turn: reported once, whether /compact or the agent started it.
     this.turnCompacted = false;
     this.lastStepAt = 0;
-    this.lastStepRunning = false;
+    this.errored = false;
   }
 
   // Returns events found since the last read.
-  async read() {
-    let info;
-    try { info = await stat(this.file); } catch { return []; }
-    const first = this.offset === null;
-    if (first) this.offset = Math.max(0, info.size - TAIL_WINDOW);
-    if (info.size < this.offset) { this.offset = 0; this.remainder = ''; }
-    if (info.size === this.offset) return [];
-    const startedMidFile = first && this.offset > 0;
-    const length = Math.min(info.size - this.offset, 1 << 20);
-    const handle = await open(this.file, 'r');
-    let text = '';
+  async read(stepCount = null, rewindSince = Infinity) {
+    if (typeof stepCount === 'number' && stepCount >= 0) {
+      // Rewinding a conversation shortens its step list; re-anchor to the new tail.
+      if (stepCount < this.offset && stepCount < this.lastKnownSteps) {
+        this.offset = Math.max(0, stepCount - TAIL_STEPS);
+        this.seen.clear();
+        this.primed = false;
+        this.since = rewindSince;
+      }
+      this.lastKnownSteps = stepCount;
+    }
+    let response;
     try {
-      const buffer = Buffer.alloc(length);
-      await handle.read(buffer, 0, length, this.offset);
-      this.offset += length;
-      text = this.remainder + buffer.toString('utf8');
-    } finally { await handle.close(); }
-    const lines = text.split('\n');
-    this.remainder = lines.pop() || '';
-    if (startedMidFile && lines.length) lines.shift();
+      response = await this.ls.call('GetCascadeTrajectorySteps', { cascadeId: this.id, stepOffset: this.offset });
+    } catch (error) {
+      if (error?.code !== 'not_found' && !this.errored) {
+        this.errored = true;
+        this.onError?.(error);
+      }
+      return [];
+    }
+    this.errored = false;
+    this.onSuccess?.();
+    const steps = Array.isArray(response?.steps) ? response.steps : [];
+    const first = !this.primed;
+    this.primed = true;
+    const base = this.offset;
     const events = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let step;
-      try { step = JSON.parse(line); } catch { continue; }
-      const stepAt = Date.parse(step.created_at || '') || 0;
+    for (let i = 0; i < steps.length; i++) {
+      const index = base + i;
+      if (this.seen.has(index)) continue;
+      const step = steps[i];
+      if (!isFinal(step?.status)) continue;
+      this.seen.add(index);
+      const stepAt = Date.parse(step.metadata?.createdAt || '') || 0;
       for (const event of this.ingest(step)) if (!first || stepAt >= this.since) events.push(event);
+    }
+    const end = base + steps.length;
+    const floor = end - MAX_PENDING_LAG;
+    if (this.offset < floor) {
+      for (const index of this.seen) if (index < floor) this.seen.delete(index);
+      this.offset = floor;
+    }
+    while (this.offset < end && this.seen.has(this.offset)) {
+      this.seen.delete(this.offset);
+      this.offset++;
     }
     return events;
   }
 
   ingest(step) {
     const events = [];
-    this.lastStepAt = Date.parse(step.created_at || '') || Date.now();
-    this.lastStepRunning = step.status === 'RUNNING';
-    if (step.type === 'USER_INPUT') {
-      const match = String(step.content || '').match(REQUEST);
-      if (match) this.lastUserText = match[1];
+    const type = stepType(step?.type);
+    const status = stepStatus(step?.status);
+    this.lastStepAt = Date.parse(step?.metadata?.createdAt || '') || Date.now();
+    if (type === 'USER_INPUT') {
+      const text = userInputText(step.userInput);
+      if (text) this.lastUserText = text;
       this.toolCount = 0;
       this.errors = 0;
       this.turnCompacted = false;
       // A manual /compact finishes within a second or two: she hops on as it starts, not after.
-      if (match && COMPACT_COMMAND.test(match[1])) {
+      if (isCompactInput(step.userInput, text)) {
         this.turnCompacted = true;
         events.push({ type: 'compact', phase: 'start' });
       }
-    } else if (step.type === 'GENERIC' && step.source === 'MODEL' && step.content) {
-      this.lastAgentText = String(step.content);
-    } else if (step.type === 'CHECKPOINT') {
+    } else if (type === 'CHECKPOINT') {
       // Written when compaction is done. The /compact that started it already said so.
       if (!this.turnCompacted) events.push({ type: 'compact', phase: 'auto' });
       this.turnCompacted = true;
-    } else if (step.type === 'PLANNER_RESPONSE') {
-      // input_tokens is only the part the cache missed; the context is that plus what it hit.
-      const context = (Number(step.input_tokens) || 0) + (Number(step.cache_read_tokens) || 0);
+    } else if (type === 'PLANNER_RESPONSE') {
+      // inputTokens is only the part the cache missed; the context is that plus what it hit.
+      const usage = step.metadata?.modelUsage;
+      const context = (Number(usage?.inputTokens) || 0) + (Number(usage?.cacheReadTokens) || 0);
       if (context) this.contextTokens = context;
-      for (const call of step.tool_calls || []) {
+      const text = step.plannerResponse?.modifiedResponse || step.plannerResponse?.response;
+      if (text) this.lastAgentText = String(text);
+      for (const call of step.plannerResponse?.toolCalls || []) {
         const category = toolCategory(call.name);
         if (category) {
           this.lastTool = call.name;
@@ -167,7 +224,7 @@ export class TranscriptTail {
         }
       }
     }
-    if (step.status === 'ERROR' || step.type === 'ERROR_MESSAGE') {
+    if (status === 'ERROR' || (type === 'ERROR_MESSAGE' && status !== 'CLEARED')) {
       this.errors++;
       events.push({ type: 'step_error' });
     }
@@ -176,8 +233,16 @@ export class TranscriptTail {
 }
 
 export class Monitor {
-  constructor({ ls, brainDir, onEvent, onFacts, now = Date.now, tailFactory = (file, since) => new TranscriptTail(file, since) }) {
-    Object.assign(this, { ls, brainDir, onEvent, onFacts, now, tailFactory });
+  constructor({ ls, onEvent, onFacts, log = () => {}, now = Date.now, tailFactory }) {
+    Object.assign(this, { ls, onEvent, onFacts, log, now });
+    this.stepErrorLogged = false;
+    const onError = error => {
+      if (this.stepErrorLogged) return;
+      this.stepErrorLogged = true;
+      this.log(`steps: ${error.message}`);
+    };
+    const onSuccess = () => { this.stepErrorLogged = false; };
+    this.tailFactory = tailFactory || ((id, options) => new StepTail(this.ls, id, { ...options, onError, onSuccess }));
     this.conversations = null;
     this.tails = new Map();
     this.starts = new Map();
@@ -199,11 +264,28 @@ export class Monitor {
     if (on) { this.ignoring = true; this.ignoreEnding = false; } else if (this.ignoring) this.ignoreEnding = true;
   }
 
-  tailFor(id, since) {
-    let tail = this.tails.get(id);
+  tailFor(conversation, { before = null, firstPoll = false, now = this.now() } = {}) {
+    let tail = this.tails.get(conversation.id);
     if (!tail) {
-      tail = this.tailFactory(join(this.brainDir, id, '.system_generated', 'logs', 'transcript.jsonl'), since);
-      this.tails.set(id, tail);
+      let offset, since;
+      if (firstPoll) {
+        const fromUser = conversation.userInputStep > 0
+          && conversation.userInputStep <= conversation.steps
+          && conversation.steps - conversation.userInputStep <= TAIL_STEPS;
+        offset = fromUser ? conversation.userInputStep : Math.max(0, conversation.steps - TAIL_STEPS);
+        since = Infinity;
+      } else if (before && before.steps <= conversation.steps) {
+        offset = Math.max(before.steps, conversation.steps - TAIL_STEPS);
+        since = 0;
+      } else if (before) {
+        offset = Math.max(0, conversation.steps - TAIL_STEPS);
+        since = now - 15000;
+      } else {
+        offset = Math.max(0, conversation.steps - TAIL_STEPS);
+        since = 0;
+      }
+      tail = this.tailFactory(conversation.id, { offset, since });
+      this.tails.set(conversation.id, tail);
     }
     return tail;
   }
@@ -228,7 +310,8 @@ export class Monitor {
         const tail = this.tails.get(event.id);
         if (tail) {
           // Catch the last steps before reporting on the turn.
-          for (const late of await tail.read()) {
+          const current = next.get(event.id);
+          for (const late of await tail.read(current?.steps, now - 15000)) {
             this.onEvent({ ...late, id: event.id });
             if (late.type === 'compact') { this.category = 'compacting'; this.categoryAt = now; }
           }
@@ -246,12 +329,9 @@ export class Monitor {
 
     const running = [...next.values()].filter(c => c.status === 'running');
     if (firstPoll) for (const c of running) if (!c.parentId) this.starts.set(c.id, now);
-    // Already running when she arrived: history. Started since the last poll: report it all,
-    // with some slack because transcript timestamps only have one-second resolution.
-    const since = firstPoll ? Infinity : now - 15000;
     for (const conversation of running) {
-      const tail = this.tailFor(conversation.id, since);
-      for (const event of await tail.read()) {
+      const tail = this.tailFor(conversation, { before: previous?.get(conversation.id), firstPoll, now });
+      for (const event of await tail.read(conversation.steps, now - 15000)) {
         this.onEvent({ ...event, id: conversation.id, title: conversation.title, isSubagent: !!conversation.parentId });
         if (event.type === 'tool') {
           if (!conversation.parentId || !this.category) { this.category = event.category; this.categoryAt = now; }
@@ -270,8 +350,8 @@ export class Monitor {
       const before = previous.get(conversation.id);
       if (conversation.parentId || conversation.status === 'running' || !before || before.status === 'running') continue;
       if (conversation.steps <= before.steps && conversation.modifiedAt <= before.modifiedAt) continue;
-      const tail = this.tailFor(conversation.id, now - 15000);
-      for (const event of await tail.read()) {
+      const tail = this.tailFor(conversation, { before, firstPoll: false, now });
+      for (const event of await tail.read(conversation.steps, now - 15000)) {
         if (event.type !== 'compact') continue;
         this.onEvent({ ...event, id: conversation.id, title: conversation.title, quick: true });
         this.lastActivityAt = now;

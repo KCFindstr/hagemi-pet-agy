@@ -6,8 +6,7 @@ Notes for anyone who wants to change her. For what she does and how to install h
 
 ```
 Antigravity
-├── language server ──┐  session list, quota, model list, model-call timings, one-line completions
-├── brain/*/transcript.jsonl ──┤  tool activity (read from the side)
+├── language server ──┐  session list, conversation steps, quota, model list, model-call timings, one-line completions
 │                      ▼
 │              sidecars/pet/main.mjs   monitor → director → brain, stats
 │                 │                │
@@ -19,13 +18,13 @@ Antigravity
 ```
 
 - **Rendering:** each pose is one texture on a dense mesh. Soft weights derived from per-pose landmarks bend hair, ears, head and legs, with springs for follow-through and a head-turn parallax. The tail is cut along its ink into its own layer, so swishing it never drags the hair beside it, and what it was covering is painted in with [LaMa](https://huggingface.co/Carve/LaMa-ONNX), then refined with [Animagine XL 4.0](https://huggingface.co/cagliostrolab/animagine-xl-4.0) on most poses. Gems keep their own outlines when the tail moves. Blinks are painted patches warped through the same mesh, and pose changes are short crossfades.
-- **Behavior:** the sidecar polls every 2 seconds while agents run and every 4 seconds otherwise, and only reads the new bytes of active transcripts. She pauses rendering while the window is hidden.
+- **Behavior:** the sidecar polls every 2 seconds while agents run and every 4 seconds otherwise, and only fetches the new steps of running conversations (`GetCascadeTrajectorySteps` with a `stepOffset`). A step still in progress is fetched again until it finishes, but never more than 6 steps back, since the call has no end limit and each step can carry a whole file. She pauses rendering while the window is hidden.
 - **Hit-testing:** each pose carries a simplified outline of her silhouette (`HAGEMI.silhouette` in `renderer/rig.js`), used as the hit box's `clip-path`. The browser does the hit-testing, so clicks on her work even over a plugin's cross-origin iframe, and clicks beside her fall through.
 - **Isolation:** floating, the pet runs in an isolated world inside a closed shadow root, so she cannot touch the app's JavaScript or styles, and it is removed cleanly when the sidecar stops. In the side pane she has a page of her own.
 
 ### Where she lives
 
-Antigravity documents hooks and sidecars, but no way for a plugin to draw over the app, and hooks run a process inside the agent loop for every tool call. So this plugin reads activity from the side, so it can never slow your agent down, and uses undocumented local APIs: `GetAllCascadeTrajectories`, `RetrieveUserQuotaSummary`, `GetCascadeTrajectoryGeneratorMetadata`, `GetModelResponse` and others.
+Antigravity documents hooks and sidecars, but no way for a plugin to draw over the app, and hooks run a process inside the agent loop for every tool call. So this plugin reads activity from the side, so it can never slow your agent down, and uses undocumented local APIs: `GetAllCascadeTrajectories`, `GetCascadeTrajectorySteps`, `RetrieveUserQuotaSummary`, `GetCascadeTrajectoryGeneratorMetadata`, `GetModelResponse` and others.
 
 She can show up in three places, and the sidecar picks one by itself:
 
@@ -44,7 +43,7 @@ Hovering shows quota, then the conversation in view: the running one, or else th
 - **1st token:** median `timeToFirstToken` of the last 8 calls, since a single slow start is common.
 - **steps:** steps since your last message in that conversation.
 
-The agents row adds how long the longest turn has run, once it passes a minute. The "big context" reaction now counts cached input too: a transcript's `input_tokens` is only the part the cache missed.
+The agents row adds how long the longest turn has run, once it passes a minute. The "big context" reaction now counts cached input too: a step's `inputTokens` is only the part the cache missed.
 
 ### Chat
 

@@ -227,7 +227,7 @@ function onEvent(event) {
 
 let previousRunning = 0, previousWaiting = false;
 const monitor = new Monitor({
-  ls, brainDir: join(appDataDir, 'brain'), onEvent,
+  ls, onEvent, log,
   onFacts(next) {
     const now = Date.now();
     facts = { ...next, quietMs: lastToolAt ? now - lastToolAt : 0 };

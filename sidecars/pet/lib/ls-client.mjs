@@ -1,9 +1,13 @@
 // Talks to Antigravity's local language server. Sidecars get its address and CSRF token from
 // the host through the environment; outside a sidecar (npm run dev) they are discovered from the
-// running process. The token stays in memory and is never logged, stored or sent to a page.
+// running process and its daemon hub file. The token stays in memory and is never logged, stored
+// or sent to a page.
 import { execFile } from 'node:child_process';
+import { readdir, readFile } from 'node:fs/promises';
 import { request } from 'node:http';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { hagemiPaths } from './paths.mjs';
 
 const exec = promisify(execFile);
 const SERVICE = '/exa.language_server_pb.LanguageServerService/';
@@ -40,7 +44,27 @@ function post(host, port, csrf, method, body, timeoutMs) {
   });
 }
 
-async function discover() {
+// Antigravity v2.38+ passes the CSRF token on stdin and writes pid, httpPort and csrfToken to
+// ~/.gemini/antigravity/daemon/hub_<port>.json. Old files are left behind, so match a live pid.
+export async function discoverFromHub(daemonDir, pids, transport = post) {
+  let files;
+  try { files = await readdir(daemonDir); } catch { return null; }
+  const live = new Set(pids);
+  for (const name of files) {
+    if (!/^hub_.*\.json$/.test(name)) continue;
+    let hub;
+    try { hub = JSON.parse(await readFile(join(daemonDir, name), 'utf8')); } catch { continue; }
+    const pid = Number(hub?.pid), port = Number(hub?.httpPort), csrf = hub?.csrfToken;
+    if (!live.has(pid) || !port || typeof csrf !== 'string' || !csrf) continue;
+    try {
+      await transport('127.0.0.1', port, csrf, 'GetStatus', {}, 2500);
+      return { host: '127.0.0.1', port, csrf };
+    } catch { /* Stale or wrong port; keep looking. */ }
+  }
+  return null;
+}
+
+async function discover(env = process.env, transport = post) {
   const platform = process.platform;
   let rows = [];
   if (platform === 'win32') {
@@ -51,9 +75,25 @@ async function discover() {
     const { stdout } = await exec('ps', ['-ww', '-axo', 'pid=,args='], { timeout: 8000, maxBuffer: 1 << 22 });
     rows = stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean).map(m => ({ pid: Number(m[1]), command: m[2] })).filter(r => /language_server/.test(r.command));
   }
-  const row = rows.find(r => /--standalone\b/.test(r.command));
-  if (!row) throw new Error('Antigravity is not running');
-  const csrf = row.command.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
+  const standalone = rows.filter(r => /--standalone\b/.test(r.command));
+  if (!standalone.length) throw new Error('Antigravity is not running');
+
+  const { geminiDir, appDataDir } = hagemiPaths(env);
+  const daemonDirs = new Set([join(appDataDir, 'daemon')]);
+  for (const entry of standalone) {
+    const match = entry.command.match(/--app_data_dir(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
+    const dir = match?.[1] || match?.[2] || match?.[3];
+    if (dir) daemonDirs.add(join(resolve(geminiDir, dir), 'daemon'));
+  }
+  const pids = standalone.map(r => r.pid);
+  for (const dir of daemonDirs) {
+    const found = await discoverFromHub(dir, pids, transport);
+    if (found) return found;
+  }
+
+  // Fallback for older Antigravity builds that still pass --csrf_token on the command line.
+  const row = standalone.find(r => /--csrf_token(?:=|\s+)/.test(r.command));
+  const csrf = row?.command.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
   if (!csrf) throw new Error('Language server exposes no CSRF token');
   const listing = platform === 'win32'
     ? (await exec('netstat.exe', ['-ano', '-p', 'tcp'], { windowsHide: true, timeout: 5000, maxBuffer: 1 << 22 })).stdout
@@ -63,7 +103,7 @@ async function discover() {
     : [...listing.matchAll(/:(\d+)\s*$/gm)].map(m => Number(m[1]));
   for (const port of new Set(ports)) {
     try {
-      await post('127.0.0.1', port, csrf, 'GetStatus', {}, 2500);
+      await transport('127.0.0.1', port, csrf, 'GetStatus', {}, 2500);
       return { host: '127.0.0.1', port, csrf };
     } catch { /* The TLS and extension ports reject this; keep looking. */ }
   }
@@ -71,9 +111,9 @@ async function discover() {
 }
 
 export class LanguageServer {
-  constructor({ env = process.env, discoverFn = discover, transport = post } = {}) {
+  constructor({ env = process.env, discoverFn, transport = post } = {}) {
     this.transport = transport;
-    this.discoverFn = discoverFn;
+    this.discoverFn = discoverFn || (() => discover(env, transport));
     this.endpoint = null;
     const address = env.ANTIGRAVITY_LS_ADDRESS, csrf = env.ANTIGRAVITY_CSRF_TOKEN;
     if (address && csrf) {

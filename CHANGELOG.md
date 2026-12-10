@@ -3,6 +3,9 @@
 ## 0.2.2
 
 - Update checks now work behind a proxy or accelerator whose root certificate is only in the Windows certificate store, instead of always reporting that GitHub could not be reached. (Needs Node 22.19+ or 24.5+; older runtimes behave as before.)
+- She now follows your agents' tool use, messages and compactions through Antigravity's language server instead of reading its transcript files. Steps that are still running are no longer half-read, and nothing depends on how those files are laid out.
+- While compacting, she keeps her squished pose when she speaks, instead of switching to the face that goes with what she says.
+- Development: `npm run dev` finds the language server again on Antigravity 2.38 and later, which no longer puts its token on the command line.
 
 ## 0.2.1
 
