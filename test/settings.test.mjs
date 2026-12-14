@@ -170,3 +170,22 @@ test('aggressive AI cadence settings allow 10–15 second intervals and higher c
   assert.equal(capped.ai.maxPerDay, 3000);
   assert.equal(capped.ai.dailyTokenBudget, 2000000);
 });
+
+test('voice settings default to hagemi at 50% volume, sanitize bounds, and merge partials', () => {
+  assert.deepEqual(DEFAULTS.voice, { enabled: true, preset: 'hagemi', volume: 50 });
+  const bad = sanitize({ voice: { enabled: 'yes', preset: 'robot', volume: 250 } });
+  assert.equal(bad.voice.enabled, true);
+  assert.equal(bad.voice.preset, 'hagemi');
+  assert.equal(bad.voice.volume, 100);
+  assert.equal(sanitize({ voice: { volume: -20 } }).voice.volume, 0);
+
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  const store = new SettingsStore(file);
+  store.patch({ voice: { preset: 'lumo' } });
+  assert.deepEqual(store.value.voice, { enabled: true, preset: 'lumo', volume: 50 });
+  store.patch({ voice: { volume: 35 } });
+  assert.deepEqual(store.value.voice, { enabled: true, preset: 'lumo', volume: 35 });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).voice, { preset: 'lumo', volume: 35 });
+  store.patch({ voice: { enabled: false } });
+  assert.equal(new SettingsStore(file).value.voice.enabled, false);
+});

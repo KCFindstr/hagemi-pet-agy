@@ -69,8 +69,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
   if (!rig) { send({ type: 'error', message: 'webgl2-unavailable' }); return null; }
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
+  const voicePlayer = HAGEMI.voice.createVoicePlayer(window);
 
-  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, voice: { enabled: true, preset: 'hagemi', volume: 50 }, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
@@ -89,6 +90,27 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   animator.setReducedMotion(reducedMotion.matches);
   listen(reducedMotion, 'change', () => animator.setReducedMotion(reducedMotion.matches));
+  listen(window, 'pointerdown', () => voicePlayer.unlock(), { passive: true, capture: true });
+  listen(window, 'keydown', () => voicePlayer.unlock(), { passive: true, capture: true });
+
+  function canSpeakAudio() {
+    const v = settings.voice || {};
+    if (v.enabled === false || Number(v.volume ?? 50) <= 0) return false;
+    if (document.hidden || stage.style.display === 'none') return false;
+    if (home === 'pane' && window.__hagemiPaneVisible === false) return false;
+    return true;
+  }
+  function speakAudio(text, mood) {
+    if (!canSpeakAudio()) return;
+    const v = settings.voice || {};
+    voicePlayer.speak(text, { preset: v.preset || 'hagemi', mood, volume: v.volume ?? 50 });
+  }
+  function previewVoice(presetOverride) {
+    const v = settings.voice || {};
+    const vol = Math.max(10, Number(v.volume ?? 50));
+    voicePlayer.unlock();
+    voicePlayer.speak(t('voice_sample', 'Big cat, can you hear me? Nya!'), { preset: presetOverride || v.preset || 'hagemi', mood: 'happy', volume: vol });
+  }
 
   // ---- Art: requested over the sidecar bridge, one pose at a time --------------------------
   const blobs = new Map(), pendingArt = new Map(), poses = new Map(), building = new Map();
@@ -322,6 +344,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const mood = HAGEMI.MOODS[item.mood];
     if (mood && !sulking && !dragging && !docked && !HAGEMI.STATES[animator.state]?.keepPose) animator.override(mood, speech.hold + 600);
     animator.setTalking(true);
+    speakAudio(item.text, item.mood);
   }
   function stepSpeech(dt, now) {
     if (!speech) {
@@ -345,6 +368,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function closeBubble() {
     speech = null;
     animator.setTalking(false);
+    voicePlayer.stop();
     bubble.classList.remove('show');
   }
   listen(bubble, 'click', closeBubble);
@@ -457,6 +481,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const float = floatAction();
     if (float) item(float.icon, float.label, float.run);
     item('🔇', t('mute', 'Mute comments'), () => patch({ muted: !settings.muted }), { checked: !!settings.muted });
+    item('🔊', t('voice_enabled', 'Voice sound'), () => {
+      const next = !(settings.voice?.enabled !== false);
+      patch({ voice: { enabled: next } });
+      if (!next) voicePlayer.stop();
+    }, { checked: settings.voice?.enabled !== false });
     item('✨', t('ai', 'AI comments'), () => patch({ ai: { enabled: !settings.ai?.enabled } }), { checked: !!settings.ai?.enabled });
     item('💤', t('hide', 'Hide for 1 hour'), () => patch({ hiddenUntil: Date.now() + 3600000 }));
     divider();
@@ -794,6 +823,45 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
+    const v = s.voice || { enabled: true, preset: 'hagemi', volume: 50 };
+    section(ui.section_voice || 'Voice');
+    field(ui.voice_enabled || 'Voice sound', check(v.enabled !== false, value => {
+      patch({ voice: { enabled: value } });
+      if (!value) voicePlayer.stop();
+    }));
+    field(ui.voice_preset || 'Voice style', select(v.preset || 'hagemi', [
+      ['hagemi', ui.voice_preset_hagemi || 'Hagemi (Catgirl)'],
+      ['fish', ui.voice_preset_fish || 'Fish (High)'],
+      ['lumo', ui.voice_preset_lumo || 'Lumo (Low)'],
+    ], value => {
+      patch({ voice: { preset: value } });
+      if (settings.voice?.enabled !== false) previewVoice(value);
+    }));
+    const voiceVolCtrl = createSliderBlock(into, {
+      label: ui.voice_volume || 'Volume',
+      min: 0,
+      max: 100,
+      step: 5,
+      value: clamp(Math.round(Number(v.volume ?? 50)), 0, 100),
+      onInput: pct => {
+        settings.voice = { ...(settings.voice || {}), volume: pct };
+      },
+      onCommit: pct => {
+        patch({ voice: { volume: pct } });
+        if (pct > 0 && settings.voice?.enabled !== false) previewVoice();
+      },
+      onReset: () => {
+        patch({ voice: { volume: 50 } });
+        voiceVolCtrl.range.value = '50';
+        setRangeFill(voiceVolCtrl.range);
+        voiceVolCtrl.valEl.textContent = '50%';
+        if (settings.voice?.enabled !== false) previewVoice();
+      },
+    });
+    const testVoiceBtn = make('button', 'update-button', into);
+    testVoiceBtn.type = 'button';
+    testVoiceBtn.textContent = ui.voice_test || '🔊 Test voice';
+    testVoiceBtn.addEventListener('click', () => previewVoice());
 
     // AI
     into = tabButtons.ai.pane;
@@ -922,9 +990,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.autoCheckUpdates, check(s.autoCheckUpdates, value => patch({ autoCheckUpdates: value })));
     field(ui.autoInstallUpdates, check(s.autoInstallUpdates, value => patch({ autoInstallUpdates: value })));
     section(ui.section_licenses || 'Credits and licenses');
-    for (const key of ['license_code', 'license_art', 'license_inspired', 'license_fan']) make('div', 'panel-note', into).textContent = ui[key] || '';
+    for (const key of ['license_code', 'license_art', 'license_inspired', 'license_voice', 'license_fan']) make('div', 'panel-note', into).textContent = ui[key] || '';
     const links = make('div', 'panel-note', into);
-    for (const [key, href] of [['license_link_crosspet', 'https://github.com/lokicorvus/crosspet'], ['license_link_art', 'https://creativecommons.org/licenses/by-nc-sa/4.0/']]) {
+    for (const [key, href] of [['license_link_crosspet', 'https://github.com/lokicorvus/crosspet'], ['license_link_bibibobo', 'https://github.com/hakihakii/bibibobo'], ['license_link_art', 'https://creativecommons.org/licenses/by-nc-sa/4.0/']]) {
       const link = make('a', 'panel-link', links);
       link.href = href;
       link.target = '_blank';
@@ -1069,6 +1137,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function closeChat() {
     if (!chatOpen()) return;
     chat.classList.remove('show');
+    voicePlayer.stop();
     syncDesktop();
   }
   function renderChatControls() {
@@ -1256,7 +1325,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
         if (!sulking && !dragging && !docked) animator.override(HAGEMI.MOODS[last.mood] || 'happy', 2400);
         animator.play('hop');
         // Closed while she was thinking: she says it out loud instead.
-        if (!chatOpen() && !settings.muted) speechQueue.push({ text: Array.from(last.text).slice(0, 160).join(''), mood: last.mood, ai: true, queuedAt: performance.now() - 2000 });
+        if (chatOpen()) speakAudio(last.text, last.mood);
+        else if (!settings.muted) speechQueue.push({ text: Array.from(last.text).slice(0, 160).join(''), mood: last.mood, ai: true, queuedAt: performance.now() - 2000 });
       } else if (last?.role === 'error') {
         if (!sulking && !dragging && !docked) animator.override('oops', 2000);
         animator.play('shiver');
@@ -1302,7 +1372,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       nextBalance.hasApiKey = !!String(change.balance.apiKey).trim();
       nextBalance.apiKey = '';
     }
-    settings = { ...settings, ...change, balance: nextBalance, ai: { ...settings.ai, ...change.ai } };
+    settings = { ...settings, ...change, voice: { ...settings.voice, ...change.voice }, balance: nextBalance, ai: { ...settings.ai, ...change.ai } };
     applyVisibility();
     applySize();
     applyBubbleScale();
@@ -1635,6 +1705,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     clearTimeout(captureTimer);
     clearTimeout(unhideTimer);
     abort.abort();
+    voicePlayer.dispose();
     rig.destroy();
     fx.clear();
     host.remove();
@@ -1645,7 +1716,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     lastMessageAt = performance.now();
     switch (message.t) {
       case 'hello':
-        settings = { ...settings, ...message.settings };
+        settings = { ...settings, ...message.settings, voice: { ...settings.voice, ...message.settings?.voice } };
         ui = message.ui || ui;
         applySize();
         applyBubbleScale();
@@ -1655,7 +1726,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         break;
       case 'settings': {
         const uiChanged = !!(message.ui && message.ui.settings_title !== ui.settings_title);
-        settings = { ...settings, ...message.settings };
+        settings = { ...settings, ...message.settings, voice: { ...settings.voice, ...message.settings?.voice } };
         ui = message.ui || ui;
         if (uiChanged || !root.activeElement?.matches?.('input, textarea, select')) rerenderPanel();
         if (uiChanged && menuOpen() && menuAt) openMenu(menuAt.x, menuAt.y);

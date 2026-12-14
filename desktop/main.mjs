@@ -33,6 +33,7 @@ if (process.platform === 'win32') app.setAppUserModelId('Hagemi.Pet');
 // She animates while other windows have focus, so Chromium must not throttle her.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let win = null, tray = null, interactive = false, focused = false, shown = true;
 // Her own "Hide for 1 hour" hides her inside a window that is still shown.

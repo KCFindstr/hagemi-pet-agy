@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RENDERER = join(HERE, '..', 'renderer');
 export const ART_DIR = join(HERE, '..', 'art');
-const FILES = ['util.js', 'styles.js', 'rig.js', 'fx.js', 'behavior.js', 'pet.js'];
+const FILES = ['util.js', 'styles.js', 'rig.js', 'fx.js', 'behavior.js', 'voice.js', 'pet.js'];
 
 export const BINDING = '__hagemiCall';
 
