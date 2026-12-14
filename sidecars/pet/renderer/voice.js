@@ -84,41 +84,74 @@
     }
   }
 
-  // Cap total blips to `limit` while always preserving the actual final character/word
-  // and its sentence's ending punctuation as the closing note.
+  // Extract syllable tokens from a sentence while marking light inline breaths after commas/semicolons.
+  function tokenizeSentence(s) {
+    const tokens = [];
+    const re = /([A-Za-z_/.0-9]+(?:'[A-Za-z0-9]+)*|[\u4e00-\u9fff\u3040-\u30ff])|([，,、；;]+)/g;
+    let match;
+    while ((match = re.exec(String(s || ''))) !== null) {
+      if (match[1]) tokens.push({ w: match[1], pauseAfter: 0 });
+      else if (tokens.length) tokens[tokens.length - 1].pauseAfter = 0.08;
+    }
+    return tokens;
+  }
+
+  // Cap total blips to `limit` while preserving natural closing phrases (never isolating a
+  // single orphan note after an artificial pause) and keeping the final character & punctuation.
   function capSentences(rawSentences, limit) {
     const totalBlips = rawSentences.reduce((n, s) => n + s.tk.length, 0);
     if (totalBlips <= limit) return rawSentences.map(s => ({ ...s, cut: false }));
 
     const last = rawSentences[rawSentences.length - 1];
-    const finalBlip = last.tk[last.tk.length - 1];
-    if (limit <= 1) return [{ text: last.text, tk: [finalBlip], cut: false }];
+    if (limit <= 1) return [{ text: last.text, tk: [last.tk[last.tk.length - 1]], cut: false }];
 
-    const headBudget = limit - 1;
+    // Single long sentence: flow the opening smoothly into the actual closing phrase (no extra pause).
+    if (rawSentences.length === 1) {
+      const tailLen = Math.min(4, Math.max(2, Math.floor(limit / 2)), last.tk.length - 1);
+      const headLen = limit - tailLen;
+      const head = last.tk.slice(0, headLen).map((t, idx) => (idx === headLen - 1 ? { ...t, pauseAfter: 0 } : t));
+      const tail = last.tk.slice(-tailLen);
+      return [{ text: last.text, tk: [...head, ...tail], cut: false }];
+    }
+
+    // Multi-sentence: reserve a real closing phrase from the final sentence (2-5 blips if present,
+    // or up to 4 blips if longer) so the ending flows naturally instead of [pause] + [1 note].
+    const reservedTail = last.tk.length <= 5 ? last.tk.length : Math.min(4, Math.max(2, Math.floor(limit / 2)));
+    const headBudget = Math.max(0, limit - reservedTail);
     const out = [];
     let taken = 0;
-    for (let i = 0; i < rawSentences.length && taken < headBudget; i++) {
+
+    for (let i = 0; i < rawSentences.length - 1 && taken < headBudget; i++) {
       const s = rawSentences[i];
-      const isLast = i === rawSentences.length - 1;
-      const avail = isLast ? s.tk.length - 1 : s.tk.length;
-      if (avail <= 0) continue;
-      const take = Math.min(avail, headBudget - taken);
-      const sliced = s.tk.slice(0, take);
-      if (isLast) {
-        out.push({ text: s.text, tk: [...sliced, finalBlip], cut: false });
-        return out;
-      }
+      const room = headBudget - taken;
+      // Avoid leaving a choppy 1-blip stub of a multi-blip middle sentence.
+      if (room === 1 && s.tk.length > 1) break;
+      const take = Math.min(s.tk.length, room);
+      const sliced = s.tk.slice(0, take).map((t, idx) => (idx === take - 1 ? { ...t, pauseAfter: 0 } : t));
       out.push({ text: s.text, tk: sliced, cut: take < s.tk.length });
       taken += take;
     }
-    out.push({ text: last.text, tk: [finalBlip], cut: false });
+
+    // Give all remaining budget to the final sentence, preserving its true ending.
+    const tailBudget = Math.max(1, limit - taken);
+    let tailTk;
+    if (last.tk.length <= tailBudget) {
+      tailTk = last.tk;
+    } else {
+      const keepEnd = Math.min(4, tailBudget);
+      const keepStart = tailBudget - keepEnd;
+      tailTk = keepStart > 0
+        ? [...last.tk.slice(0, keepStart).map((t, idx) => (idx === keepStart - 1 ? { ...t, pauseAfter: 0 } : t)), ...last.tk.slice(-keepEnd)]
+        : last.tk.slice(-keepEnd);
+    }
+    out.push({ text: last.text, tk: tailTk, cut: false });
     return out;
   }
 
   /**
    * Synthesize text into mono Float32Array samples (-1..1).
-   * Caps passages at `maxBlips` (default 10) at a relaxed speaking cadence while always
-   * capturing the final character/word and matching the sentence's ending punctuation.
+   * Caps passages at `maxBlips` (default 10) at a relaxed speaking cadence while keeping a
+   * natural closing phrase and varied ending intonation matching the sentence's punctuation.
    */
   function synth(text, opts = {}) {
     const base = typeof opts.voice === 'object' && opts.voice
@@ -133,41 +166,63 @@
     const pitchShift = mod ? mod.pitch : 0;
     const sampleRate = opts.sampleRate ?? 44100;
     const step = opts.step ?? v.step;
-    const gap = opts.gap ?? (mod ? 0.26 * mod.stepMul : 0.26);
+    const gap = opts.gap ?? (mod ? 0.24 * mod.stepMul : 0.24);
     const maxBlips = opts.maxBlips === undefined ? DEFAULT_MAX_BLIPS : opts.maxBlips;
     const limit = maxBlips > 0 ? maxBlips : Infinity;
 
-    const rawSentences = (String(text || '').match(/[^？?！!。.，,、；;…\n]+[？?！!。.，,、；;…]*/g) ?? [])
-      .map(s => ({ text: s, tk: syllables(s) }))
+    // Split on real sentence boundaries (keeping commas as light inline breaths and preserving decimals/paths).
+    const rawSentences = (String(text || '').match(/(?:[^？?！!。…\n.]|\.(?=[A-Za-z0-9]))+[？?！!。…\n.]*/g) ?? [])
+      .map(s => ({ text: s, tk: tokenizeSentence(s) }))
       .filter(s => s.tk.length);
     if (!rawSentences.length) return new Float32Array(0);
 
     const sentences = capSentences(rawSentences, limit);
-    const total = sentences.reduce((n, s) => n + s.tk.length * step + gap, 0) + 0.4;
+    const sentenceGap = (idx) => {
+      const next = sentences[idx + 1];
+      if (!next) return gap;
+      // Keep a snappy beat before a genuine 1-blip closing exclamation like "Nya!" / "喵！".
+      return next.tk.length === 1 ? Math.min(gap, 0.13) : gap;
+    };
+    const total = sentences.reduce((n, s, idx) => (
+      n + s.tk.length * step + s.tk.reduce((p, tok) => p + tok.pauseAfter, 0) + sentenceGap(idx)
+    ), 0) + 0.4;
     const out = new Float32Array(Math.ceil(total * sampleRate));
+    const exclaimGlides = [1.0, 2.0, -0.5, 1.5];
     let t = 0.02;
-    for (const { text: s, tk, cut } of sentences) {
-      const endPunct = (s.match(/[？?！!。.，,、；;…]+$/) || [''])[0];
+    for (let si = 0; si < sentences.length; si++) {
+      const { text: s, tk, cut } = sentences[si];
+      const endPunct = (s.match(/[？?！!。….\s]+$/) || [''])[0];
       const ask = !cut && /[？?]/.test(endPunct);
       const exclaim = !cut && /[！!]/.test(endPunct);
       const shout = /[！!]/.test(s);
       const sad = !cut && /(……|\.\.\.|…)/.test(endPunct);
       for (let i = 0; i < tk.length; i++) {
-        const w = tk[i];
+        const { w, pauseAfter } = tk[i];
         const last = i === tk.length - 1;
         const h = hash(w);
-        let m = v.scale[h % v.scale.length] + pitchShift + (shout ? 3 : 0) - (sad ? 3 : 0);
-        if (last && exclaim) {
-          // Ensure ending exclamation points always land on a bright, unmistakable note.
-          const highNote = v.scale[Math.max(0, v.scale.length - 2)];
-          m = Math.max(m, highNote + pitchShift + 3);
+        let scaleNote = v.scale[h % v.scale.length];
+        if (last && exclaim && v.scale.length >= 3) {
+          // Keep exclamation endings bright while still varying across the upper scale notes.
+          const upperStart = Math.max(1, v.scale.length - 4);
+          const upperLen = v.scale.length - upperStart;
+          scaleNote = v.scale[upperStart + (h % upperLen)];
         }
-        const dur = Math.min(step * v.hold, v.maxDur) + (last && (ask || exclaim || sad) ? 0.09 : 0);
-        const glide = last && ask ? 5 : last && exclaim ? 2.5 : last && sad ? -4 : last && !cut ? v.fall : 0;
-        const gainScale = last && exclaim ? 1.15 : 1;
-        renderBlip(out, sampleRate, t + i * step, m, dur, v, glide, h, gainScale);
+        const m = scaleNote + pitchShift + (shout ? 3 : 0) - (sad ? 3 : 0);
+        const dur = Math.min(step * v.hold, v.maxDur) + (last && (ask || sad) ? 0.08 : last && exclaim ? 0.06 : 0);
+        const glide = last && ask
+          ? 3.5 + (h % 3)
+          : last && exclaim
+            ? exclaimGlides[h % exclaimGlides.length]
+            : last && sad
+              ? -(3 + (h % 2) * 1.2)
+              : last && !cut
+                ? v.fall
+                : 0;
+        const gainScale = last && exclaim ? 1.12 : 1;
+        renderBlip(out, sampleRate, t, m, dur, v, glide, h, gainScale);
+        t += step + (last ? 0 : pauseAfter);
       }
-      t += tk.length * step + gap;
+      t += sentenceGap(si);
     }
     for (let i = 0; i < out.length; i++) out[i] = Math.tanh(out[i] * 2.4);
     return out;

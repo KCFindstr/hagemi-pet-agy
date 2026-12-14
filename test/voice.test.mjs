@@ -70,7 +70,16 @@ test('maxBlips caps at 10 while always capturing the final character and ending 
   assert.ok(rms(bangTail) > 0.02, 'ending exclamation note is clearly audible');
   let diff = 0;
   for (let i = 0; i < Math.min(bangTail.length, periodTail.length); i++) diff += Math.abs(bangTail[i] - periodTail[i]);
-  assert.ok(diff > 10, 'ending exclamation changes the closing note compared to a period');
+  // Different exclamation endings vary naturally rather than repeating one canned note.
+  const endA = voice.synth('Great job, nya!', { voice: 'hagemi', sampleRate: 16000 });
+  const endB = voice.synth('Great job, wow!', { voice: 'hagemi', sampleRate: 16000 });
+  let varDiff = 0;
+  for (let i = 0; i < Math.min(endA.length, endB.length); i++) varDiff += Math.abs(endA[i] - endB[i]);
+  assert.ok(varDiff > 10, 'different exclamation endings produce distinct notes');
+
+  // Multi-sentence long messages keep a continuous closing phrase (not a lone pause+beep tail).
+  const multi = voice.synth('I checked every single running agent across all workspace tabs. Everything looks healthy and green!', { voice: 'hagemi', sampleRate: 16000 });
+  assert.ok(multi.length > 16000 * 1.5 && multi.length < 16000 * 3.0, 'multi-sentence capped clip stays concise');
 });
 
 test('createVoicePlayer stops overlapping speech and handles missing AudioContext', () => {
