@@ -661,7 +661,8 @@ function changeSettings(change) {
   const langChanged = language() !== beforeLang;
   const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged) {
+  const voiceChanged = JSON.stringify(before.voice) !== JSON.stringify(after.voice);
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged || voiceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

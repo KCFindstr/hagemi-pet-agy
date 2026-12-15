@@ -343,6 +343,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     let intersecting = null, shown = null;
     const report = force => {
       const visible = !document.hidden && innerWidth > 0 && innerHeight > 0 && intersecting !== false;
+      window.__hagemiPaneVisible = visible;
       if (visible === shown && !(force && visible)) return;
       shown = visible;
       post('/send', { client, message: { type: 'focus', conversationId: chatId(), visible } }).catch(() => {});

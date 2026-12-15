@@ -17,6 +17,11 @@ This project is inspired by [CrossPet](https://github.com/lokicorvus/crosspet), 
 code is under the MIT License and whose artwork is under CC BY-NC-SA 4.0. No CrossPet code is copied here; its pose set and its
 mapping of agent tools to poses informed the design.
 
+## Voice synthesis
+
+Hagemi's talking sound effects (`sidecars/pet/renderer/voice.js`) are adapted from
+[bibibobo](https://github.com/hakihakii/bibibobo), © 2026 hakihakii (Lumoswitch), MIT License.
+
 ## Art credits
 
 The pose illustrations come unchanged from the Gemini character in

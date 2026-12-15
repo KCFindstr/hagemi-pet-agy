@@ -15,6 +15,11 @@ export const DEFAULTS = Object.freeze({
   hidden: false,
   hiddenUntil: 0,
   muted: false,
+  voice: Object.freeze({
+    enabled: true,
+    preset: 'hagemi',
+    volume: 50,
+  }),
   chattiness: 'normal',
   position: null,
   panelPosition: null,
@@ -107,7 +112,7 @@ function changedFrom(defaults, value) {
 }
 
 export function sanitize(input = {}, base = DEFAULTS) {
-  const quota = input.quota || {}, balance = input.balance || {}, ai = input.ai || {};
+  const quota = input.quota || {}, balance = input.balance || {}, ai = input.ai || {}, voice = input.voice || {};
   return {
     language: oneOf(input.language, ['auto', 'en', 'zhs'], base.language),
     size: oneOf(input.size, ['xs', 's', 'm', 'l', 'xl'], base.size),
@@ -121,6 +126,11 @@ export function sanitize(input = {}, base = DEFAULTS) {
     hidden: bool(input.hidden, base.hidden),
     hiddenUntil: number(input.hiddenUntil, 0, 8.64e15, base.hiddenUntil),
     muted: bool(input.muted, base.muted),
+    voice: {
+      enabled: bool(voice.enabled, base.voice.enabled),
+      preset: oneOf(voice.preset, ['hagemi', 'fish', 'lumo'], base.voice.preset),
+      volume: Math.round(number(voice.volume, 0, 100, base.voice.volume)),
+    },
     chattiness: oneOf(input.chattiness, ['quiet', 'normal', 'chatty'], base.chattiness),
     position: place(input.position, base.position),
     panelPosition: place(input.panelPosition, base.panelPosition),
@@ -167,7 +177,7 @@ export class SettingsStore {
   }
 
   patch(change = {}) {
-    const merged = { ...this.value, ...change, quota: { ...this.value.quota, ...change.quota }, balance: { ...this.value.balance, ...change.balance }, ai: { ...this.value.ai, ...change.ai } };
+    const merged = { ...this.value, ...change, voice: { ...this.value.voice, ...change.voice }, quota: { ...this.value.quota, ...change.quota }, balance: { ...this.value.balance, ...change.balance }, ai: { ...this.value.ai, ...change.ai } };
     this.value = sanitize(merged, this.value);
     this.save();
     return this.value;
