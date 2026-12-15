@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
+import { APP_DOCUMENT, RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
 
@@ -248,4 +248,19 @@ test('RendererBridge removes a pet whose mount finishes after a pause', async ()
   assert.equal(closed, 1);
   assert.equal(bridge.sessions.size, 0);
   assert.equal(bridge.health.state, 'paused');
+});
+
+test('APP_DOCUMENT matches updated Antigravity windows without matching unrelated localhost pages', () => {
+  const evalCheck = (window, document) => new Function('window', 'document', `return (${APP_DOCUMENT});`)(window, document);
+  const doc = ({ hasMain = false, title = '' } = {}) => ({
+    title,
+    querySelector: sel => (hasMain && sel === 'script[src="/main.js"]' ? {} : null),
+  });
+  assert.equal(evalCheck({ __APP_CONFIG__: {} }, doc({ hasMain: true })), true);
+  assert.equal(evalCheck({ __APP_CONFIG__: {} }, doc({ hasMain: false })), true);
+  assert.equal(evalCheck({}, doc({ hasMain: true })), true);
+  assert.equal(evalCheck({}, doc({ title: 'Antigravity' })), true);
+  assert.equal(evalCheck({}, doc({ title: 'Antigravity — workspace' })), true);
+  assert.equal(evalCheck({}, doc({ title: 'Vite + React' })), false);
+  assert.equal(evalCheck({}, doc({ title: '' })), false);
 });

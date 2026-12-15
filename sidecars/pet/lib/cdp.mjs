@@ -32,8 +32,8 @@ export function isAppWindow(target, port) {
   }
 }
 
-// Only the app's own page has this config and bundle. Reads a boolean and nothing else.
-const APP_DOCUMENT = `!!(window.__APP_CONFIG__ && document.querySelector('script[src="/main.js"]'))`;
+// Only the app's own page has this config, bundle, or Antigravity title. Reads a boolean and nothing else.
+export const APP_DOCUMENT = `!!(window.__APP_CONFIG__ || document.querySelector('script[src="/main.js"]') || /\\bAntigravity\\b/i.test(document.title || ''))`;
 
 class Session {
   constructor(url, onEvent, onClose) {
