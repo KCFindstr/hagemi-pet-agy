@@ -289,8 +289,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
   }
 
   let instance = null, cursor = 0, failures = 0, away = false, offline = '';
+  // Dispose before reloading so desktop mode releases click-through/focus immediately.
+  const reload = () => { window.__hagemiPet?.dispose(); window.__hagemiPet = null; location.reload(); };
   function handle(message) {
-    if (message.t === 'reload') { location.reload(); return false; }
+    if (message.t === 'reload') { reload(); return false; }
     if (message.t === 'elsewhere') {
       // One of her is plenty.
       away = true;
@@ -310,7 +312,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
         if (!response.ok) { await response.text(); throw new Error('status ' + response.status); }
         const data = await response.json();
         // A new sidecar process: start over with a fresh pet rather than talk past each other.
-        if ((instance && data.instance !== instance) || (failures && !away && !window.__hagemiPet)) { location.reload(); return; }
+        if ((instance && data.instance !== instance) || (failures && !away && !window.__hagemiPet)) { reload(); return; }
         instance = data.instance;
         if (failures) { failures = 0; if (!away) say(''); }
         for (const item of data.messages) {

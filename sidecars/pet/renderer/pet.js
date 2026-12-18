@@ -1628,8 +1628,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     dragging.py = event.clientY;
   });
   const endDrag = event => {
-    if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
+    if (!dragging || (event?.pointerId !== undefined && event.pointerId !== dragging.id)) return;
     const now = performance.now(), wasDrag = dragging.moved, heldAt = dragging.at, startY = dragging.startY;
+    const cancelled = event?.type && event.type !== 'pointerup';
     dragging = null;
     if (wasDrag) {
       animator.clearOverride('dragged');
@@ -1645,7 +1646,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         animator.override('surprised', 700);
       }
       shakeFlips = 0;
-    } else if (now - heldAt < 400) {
+    } else if (!cancelled && now - heldAt < 400) {
       const isDouble = now - lastClickAt < 320;
       lastClickAt = now;
       if (isDouble) {
@@ -1659,6 +1660,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
   };
   listen(hit, 'pointerup', endDrag);
   listen(hit, 'pointercancel', endDrag);
+  listen(hit, 'lostpointercapture', endDrag);
+  listen(window, 'pointerup', endDrag);
+  listen(window, 'pointercancel', endDrag);
+  listen(window, 'blur', () => { if (dragging) endDrag({ type: 'blur' }); });
+  listen(document, 'visibilitychange', () => { if (document.hidden && dragging) endDrag({ type: 'visibilitychange' }); });
   listen(hit, 'contextmenu', event => { event.preventDefault(); openMenu(event.clientX, event.clientY); });
   listen(hit, 'wheel', event => {
     if (!event.ctrlKey) return;
@@ -1695,6 +1701,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     pointerX = event.clientX;
     pointerY = event.clientY;
     lastPointerAt = performance.now();
+    if (dragging && event.buttons === 0) endDrag({ type: 'pointercancel', pointerId: dragging.id });
     syncDesktop();
   }, { passive: true, capture: true });
   // Over the desktop she sees the cursor wherever it is, through the window's own polling.
