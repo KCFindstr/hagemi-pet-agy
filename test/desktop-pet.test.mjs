@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { desktopBounds } from '../desktop/bounds.mjs';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
@@ -20,6 +21,26 @@ function unpack(runtimeDir, folder, platform = 'win32') {
   writeFileSync(executable, '');
   return executable;
 }
+
+test('the Windows overlay stays inside a full work area, including on a display to the left', () => {
+  for (const x of [0, -1537]) {
+    const bounds = { x, y: 0, width: 1537, height: 865 };
+    const workArea = Object.freeze({ ...bounds });
+    assert.deepEqual(desktopBounds({ bounds, workArea }, 'win32'), {
+      x: x + 4, y: 4, width: 1529, height: 857,
+    });
+  }
+});
+
+test('the overlay keeps the work area when space is already reserved or outside Windows', () => {
+  const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
+  for (const workArea of [{ ...bounds, height: 1040 }, { ...bounds, x: 48, width: 1872 }]) {
+    assert.deepEqual(desktopBounds({ bounds, workArea }, 'win32'), workArea);
+  }
+  for (const platform of ['darwin', 'linux']) {
+    assert.deepEqual(desktopBounds({ bounds, workArea: bounds }, platform), bounds);
+  }
+});
 
 test('the desktop app pins one exact Electron version, matching the setup archive names', () => {
   assert.match(VERSION, /^\d+\.\d+\.\d+$/);
