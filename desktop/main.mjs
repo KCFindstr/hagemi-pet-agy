@@ -8,6 +8,7 @@ import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, nat
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createWindowState } from './window-state.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.HAGEMI_PANEL_PORT);
@@ -38,7 +39,8 @@ if (process.platform === 'win32') app.setAppUserModelId('Hagemi.Pet');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
-let win = null, tray = null, interactive = false, focused = false, shown = true;
+let win = null, tray = null, shown = true;
+const state = createWindowState(() => win);
 // Her own "Hide for 1 hour" hides her inside a window that is still shown.
 let petHidden = false;
 let displayId = Number(process.env.HAGEMI_DESKTOP_DISPLAY) || null;
@@ -63,7 +65,12 @@ function fit() {
 function setVisible(visible) {
   if (!alive()) return;
   shown = visible;
-  if (visible) win.showInactive(); else win.hide();
+  if (visible) {
+    win.showInactive();
+  } else {
+    state.reset();
+    win.hide();
+  }
   buildTray();
 }
 
@@ -98,7 +105,7 @@ function create() {
   if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   // The page learns where the cursor is from pollCursor below, so mouse moves are not forwarded:
   // on Windows that would hook every mouse event in the system.
-  win.setIgnoreMouseEvents(true);
+  state.reset();
 
   // Her page is the sidecar's; nothing else may load in this window. Her credits open in the browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -107,11 +114,17 @@ function create() {
   });
   win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault(); });
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  // Release mouse capture and focus immediately if the renderer reloads, crashes, or hangs.
+  win.on('unresponsive', () => state.reset());
   // The sidecar may still be starting, or restarting after an update.
-  win.webContents.on('did-fail-load', (_event, code) => { if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
-  win.webContents.on('render-process-gone', () => setTimeout(() => alive() && win.loadURL(PAGE), 1000));
-  // A fresh page tells again whether she is hiding.
-  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => { if (isMainFrame && petHidden) { petHidden = false; buildTray(); } });
+  win.webContents.on('did-fail-load', (_event, code) => { state.reset(); if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
+  win.webContents.on('render-process-gone', () => { state.reset(); setTimeout(() => alive() && win.loadURL(PAGE), 1000); });
+  // A fresh page starts click-through and tells again whether she is hiding.
+  win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (!isMainFrame || isInPlace) return;
+    state.reset();
+    if (petHidden) { petHidden = false; buildTray(); }
+  });
   win.once('ready-to-show', () => { if (shown) win.showInactive(); });
   win.loadURL(PAGE);
   if (process.env.HAGEMI_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
@@ -130,22 +143,14 @@ function pollCursor() {
 }
 
 ipcMain.on('hagemi:interactive', (event, value) => {
-  if (!fromPage(event) || !!value === interactive) return;
-  interactive = !!value;
-  win.setIgnoreMouseEvents(!interactive);
+  if (!fromPage(event)) return;
+  state.setInteractive(value);
 });
 
 // Typing in the chat or settings needs focus; the rest of the time she must never steal it.
 ipcMain.on('hagemi:focus', (event, value) => {
-  if (!fromPage(event) || !!value === focused) return;
-  focused = !!value;
-  if (focused) {
-    win.setFocusable(true);
-    win.focus();
-  } else {
-    win.blur();
-    win.setFocusable(false);
-  }
+  if (!fromPage(event)) return;
+  state.setFocused(value);
 });
 
 ipcMain.on('hagemi:hidden', (event, value) => {
@@ -186,6 +191,7 @@ ipcMain.handle('hagemi:capture', async event => {
 
 function moveTo(id) {
   displayId = id;
+  state.reset();
   fit();
   if (alive()) win.webContents.send('hagemi:display', id);
   buildTray();

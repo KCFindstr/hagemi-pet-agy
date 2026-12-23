@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
+import { panelPage } from '../sidecars/pet/lib/panel.mjs';
+import { createWindowState } from '../desktop/window-state.mjs';
 
 const VERSION = electronVersion();
 
@@ -248,4 +250,62 @@ test('RendererBridge removes a pet whose mount finishes after a pause', async ()
   assert.equal(closed, 1);
   assert.equal(bridge.sessions.size, 0);
   assert.equal(bridge.health.state, 'paused');
+});
+
+function fakeWindow() {
+  const calls = [];
+  let destroyed = false, focusable = false;
+  return {
+    calls,
+    isDestroyed: () => destroyed,
+    destroy() { destroyed = true; },
+    isFocusable: () => focusable,
+    setIgnoreMouseEvents(ignore) { calls.push(['ignore', ignore]); },
+    setFocusable(next) { focusable = !!next; calls.push(['focusable', focusable]); },
+    focus() { calls.push(['focus']); },
+    blur() { calls.push(['blur']); },
+  };
+}
+
+test('desktop window state resets click-through and focus so a reload or crash cannot lock out the display', () => {
+  const win = fakeWindow();
+  const state = createWindowState(() => win);
+
+  assert.equal(state.setInteractive(true), true);
+  assert.equal(state.setInteractive(true), false, 'duplicate state is skipped');
+  assert.equal(state.setFocused(true), true);
+  assert.deepEqual(win.calls, [['ignore', false], ['focusable', true], ['focus']]);
+
+  win.calls.length = 0;
+  state.reset();
+  assert.equal(state.interactive, false);
+  assert.equal(state.focused, false);
+  assert.deepEqual(win.calls, [['ignore', true], ['blur'], ['focusable', false]]);
+
+  // After a reload, the fresh page starts at interactive=false and only sends true on hover.
+  win.calls.length = 0;
+  assert.equal(state.setInteractive(true), true);
+  assert.equal(state.setInteractive(false), true);
+  assert.deepEqual(win.calls, [['ignore', false], ['ignore', true]]);
+});
+
+test('desktop window state reset restores click-through without blurring another app when unfocused', () => {
+  const win = fakeWindow();
+  const state = createWindowState(() => win);
+  state.setInteractive(true);
+  win.calls.length = 0;
+
+  state.reset();
+  assert.deepEqual(win.calls, [['ignore', true]]);
+
+  win.destroy();
+  win.calls.length = 0;
+  state.reset();
+  assert.equal(state.setInteractive(true), false);
+  assert.deepEqual(win.calls, []);
+});
+
+test('panel page disposes the pet before reloading so desktop mode releases mouse capture', () => {
+  const html = panelPage();
+  assert.match(html, /__hagemiPet\?\.dispose\(\);[^}]*location\.reload\(\)/);
 });
