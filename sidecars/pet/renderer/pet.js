@@ -133,8 +133,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, outfit = 'default';
 
   function resolvePose(name) {
-    // A lifted copy shares the compressed surprise art, but has its own leg weights and no floor.
-    if (name === 'lifted') return { ...resolvePose(HAGEMI.STATES.dragged.pose), cacheKey: outfit + ':lifted' };
     const winter = outfit === 'winter' && HAGEMI.outfits?.winter;
     // A festival with no winter art of its own keeps its costume rather than a stand-in pose.
     if (winter && winter[name] && !(winter[name].alias && name.startsWith('fest_'))) {
@@ -1820,7 +1818,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
     const frameData = animator.update(dt, clock, { vx, vy, gaze, typing: now - lastKeyAt < 1600 });
     const { P } = frameData;
-    usePose(frameData.activeName === 'dragged' ? 'lifted' : frameData.poseName);
+    usePose(frameData.poseName);
 
     // Wall-clock, not frame count: a slow frame must not stretch the overlap into a ghost.
     if (fade < 1) {

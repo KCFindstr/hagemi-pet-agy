@@ -214,16 +214,6 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
   }
 
   function buildPose(name, bitmap, blinkBitmap, tailBitmap, underBitmap, cutBitmap, info) {
-    // The winter surprised pose doubles as the lifted pose. Its painted floor shadow
-    // would otherwise stretch between the boots and travel through the air with her.
-    const winterBoots = name === 'lifted' && info === HAGEMI.outfits?.winter?.surprised;
-    if (winterBoots) {
-      const lifted = new OffscreenCanvas(bitmap.width, bitmap.height);
-      const ctx = lifted.getContext('2d');
-      ctx.clip(new Path2D('M0 0H536V608H335L333 623Q332 635 307 634Q284 635 284 624V610H282V624Q282 635 258 634Q234 635 233 623L231 608H0Z'));
-      ctx.drawImage(bitmap, 0, 0);
-      bitmap = lifted;
-    }
     const width = bitmap.width, height = bitmap.height, offsetX = offsetFor(name, info), alpha = alphaGrid(bitmap);
     const cols = Math.ceil(width / CELL) + 1, rows = Math.ceil(height / CELL) + 1;
     const used = new Int32Array(cols * rows).fill(-1), restList = [], cellIndices = [];
@@ -281,7 +271,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
 
     const L = landmarksFor(info, width, height);
     // The boots meet off-centre relative to the tilted face.
-    if (name === 'lifted') L.bootMid = winterBoots ? 283 : 260;
+    if (name === 'surprised') L.bootMid = info === HAGEMI.outfits?.winter?.surprised ? 283 : 260;
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
     return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };

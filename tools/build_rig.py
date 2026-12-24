@@ -184,6 +184,10 @@ def closed_eye_art():
         luma = 0.3 * rgba[..., 0] + 0.59 * rgba[..., 1] + 0.11 * rgba[..., 2]
         # Lashes are the dark paint: keep them, let the skin underneath show through.
         rgba[..., 3] = rgba[..., 3] * np.clip((195 - luma) / 80, 0, 1)
+        if donor.get('isolateLashes'):
+            # A tilted lash can share its crop with the edge of a brow or fringe.
+            ink = largest_component(rgba[..., 3] > 80)
+            rgba[..., 3] *= morph(ink, 3)
         pieces[side] = Image.fromarray(rgba.astype(np.uint8), 'RGBA')
     return pieces, donor
 
@@ -214,6 +218,10 @@ def make_blink(image, eyes, art, donor):
     hole = np.where(hair | transparent, 0, hole)
     color = fill_from_skin(patch, hole)
     soft = np.asarray(Image.fromarray(hole.astype(np.uint8), 'L').filter(ImageFilter.GaussianBlur(1.1)), dtype=np.float32)
+    if donor.get('preserveFringe'):
+        # Keep the fringe sharp without feeding its purple outline into the skin fill.
+        contour = morph(hair, 3) & (rgba[..., 2] > rgba[..., 0])
+        soft = np.where(hair | contour, 0, soft)
     out = np.zeros((*hole.shape, 4), dtype=np.uint8)
     out[..., :3] = np.clip(color, 0, 255).astype(np.uint8)
     out[..., 3] = soft.astype(np.uint8)
