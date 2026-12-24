@@ -27,7 +27,7 @@ HAGEMI.STATES = {
   exhausted: { pose: 'tired', rot: 0.2, hairLift: 0.5, hairWave: 1.2, tailBase: 0.2, tailAmp: 0.02, tailFreq: 0.16, float: 0.75, ahoge: 0.6, earL: 0.22, earR: -0.22, stash: true, breath: 0.5 },
   resetSoon: { pose: 'forgiven', tailAmp: 0.36, tailFreq: 1.5, float: 0.45, bounce: 4, bounceRate: 2.2, stash: true },
   sleeping: { pose: 'sleeping', float: 0.8, hairWave: 1.3, tailAmp: 0.04, tailFreq: 0.14, breath: 2.1, sleeping: true, rot: 0.03, noBlink: true },
-  dragged: { pose: 'surprised', kick: 5, hairWave: 3, tailAmp: 0.22, tailFreq: 1.1, float: 0, noFidget: true },
+  dragged: { pose: 'surprised', kick: 0, hairWave: 3, tailAmp: 0.22, tailFreq: 1.1, float: 0, noFidget: true },
   dizzy: { pose: 'dizzy', wobble: 0.12, float: 0.1, tailAmp: 0.2, tailFreq: 1 },
   petted: { pose: 'pat', tailAmp: 0.3, tailFreq: 0.6, float: 0.4, nodRate: 1.1, nodSize: 2.2, earL: 0.1, earR: -0.1 },
   coaxed: { pose: 'coaxed', tailAmp: 0.24, tailFreq: 0.7, float: 0.35 },
@@ -118,9 +118,10 @@ HAGEMI.createAnimator = function createAnimator(fx) {
   // Accumulated, never computed as time * frequency: with that, easing the frequency after a state
   // change sweeps the phase at a rate proportional to her uptime, which reads as violent shaking.
   let tailPhase = 0;
+  let heldTime = 0, lift = 0;
   let blink = 0, blinkStage = 0, blinkClock = 0, nextBlink = rand(1.5, 4), doubleBlink = false;
   let nextFidget = rand(9, 18), reducedMotion = false, talking = false, talkClock = 0;
-  const springs = { hairL: [0, 0], hairR: [0, 0], ahoge: [0, 0], tail: [0, 0], skirt: [0, 0] };
+  const springs = { legs: [0, 0], hairL: [0, 0], hairR: [0, 0], ahoge: [0, 0], tail: [0, 0], skirt: [0, 0] };
   const stepSpring = (s, goal, k, c, dt) => { s[1] += (goal - s[0]) * k * dt - s[1] * c * dt; s[0] += s[1] * dt; return s[0]; };
 
   function play(name) {
@@ -248,8 +249,22 @@ HAGEMI.createAnimator = function createAnimator(fx) {
       return true;
     });
 
+    // Ease the target, including when the pointer goes quiet. Eyes lead the slower neck.
+    const gaze = motion.gaze;
+    if (gaze && !S.sleeping && activeName !== 'sulk' && activeName !== 'exhausted' && activeName !== 'dragged') {
+      const weight = resting ? 1 : 0.35;
+      target.lookX = lerp(target.lookX, gaze.x, weight);
+      target.lookY = lerp(target.lookY, gaze.y, weight);
+      if (!reducedMotion && !S.docked) {
+        target.head += gaze.x * 0.052 * weight;
+        target.nod += gaze.y * 3.6 * weight;
+      }
+    }
+    if (motion.typing && resting) target.lookY = lerp(target.lookY, 0.85, 0.75);
+
     const rate = 1 - Math.exp(-dt * (activeName === 'dragged' ? 16 : 6));
-    for (const key of Object.keys(P)) P[key] = lerp(P[key], target[key], rate);
+    const eyeRate = 1 - Math.exp(-dt * 14);
+    for (const key of Object.keys(P)) P[key] = lerp(P[key], target[key], key === 'lookX' || key === 'lookY' ? eyeRate : rate);
 
     // Follow-through: hair and tail trail the body, the ahoge rings.
     const vx = clamp(motion.vx, -2600, 2600), vy = clamp(motion.vy, -2600, 2600);
@@ -261,6 +276,17 @@ HAGEMI.createAnimator = function createAnimator(fx) {
 
     const output = {};
     for (const key of Object.keys(P)) output[key] = P[key] + add[key];
+    // The feet trail horizontal movement together. Alternate the knee lift, settling
+    // to a small swing when held still. Keep the phase through a quick re-grab.
+    const held = activeName === 'dragged' && !reducedMotion;
+    lift = lerp(lift, held ? 1 : 0, 1 - Math.exp(-dt * 12));
+    heldTime = lift < 0.001 ? 0 : heldTime + dt;
+    const swing = stepSpring(springs.legs, held ? clamp(-vx * 0.009, -12, 12) : 0, 100, 12, dt);
+    const effort = lift * (0.46 + 0.54 * Math.exp(-heldTime * 1.45));
+    const stride = Math.sin(heldTime * 7);
+    output.legSwing = reducedMotion ? 0 : clamp(swing, -14, 14) * lift;
+    output.stepL = reducedMotion ? 0 : effort * (1 + stride) * 0.5;
+    output.stepR = reducedMotion ? 0 : effort * (1 - stride) * 0.5;
     output.hairSwayL = hairL;
     output.hairSwayR = hairR;
     output.ahoge += ahoge + Math.sin(t * 2.3) * 0.016;

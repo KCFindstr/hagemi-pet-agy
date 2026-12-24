@@ -214,6 +214,16 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
   }
 
   function buildPose(name, bitmap, blinkBitmap, tailBitmap, underBitmap, cutBitmap, info) {
+    // The winter surprised pose doubles as the lifted pose. Its painted floor shadow
+    // would otherwise stretch between the boots and travel through the air with her.
+    const winterBoots = name === 'lifted' && info === HAGEMI.outfits?.winter?.surprised;
+    if (winterBoots) {
+      const lifted = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = lifted.getContext('2d');
+      ctx.clip(new Path2D('M0 0H536V608H335L333 623Q332 635 307 634Q284 635 284 624V610H282V624Q282 635 258 634Q234 635 233 623L231 608H0Z'));
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap = lifted;
+    }
     const width = bitmap.width, height = bitmap.height, offsetX = offsetFor(name, info), alpha = alphaGrid(bitmap);
     const cols = Math.ceil(width / CELL) + 1, rows = Math.ceil(height / CELL) + 1;
     const used = new Int32Array(cols * rows).fill(-1), restList = [], cellIndices = [];
@@ -270,6 +280,8 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     }
 
     const L = landmarksFor(info, width, height);
+    // The boots meet off-centre relative to the tilted face.
+    if (name === 'lifted') L.bootMid = winterBoots ? 283 : 260;
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
     return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
@@ -311,9 +323,17 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       W.hairL[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx - gap * 0.42, mx - gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
       W.hairR[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx + gap * 0.42, mx + gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
       W.skirt[i] = smooth(430, 515, y) * smooth(575, 530, y);
-      const legs = smooth(505, 600, y);
-      W.legL[i] = x < mx ? legs : 0;
-      W.legR[i] = x >= mx ? legs : 0;
+      if (L.bootMid != null) {
+        const dx = x - L.bootMid;
+        const legs = smooth(510, 598, y) * smooth(116, 83, Math.abs(dx));
+        const right = smooth(-13, 13, dx);
+        W.legL[i] = legs * (1 - right);
+        W.legR[i] = legs * right;
+      } else {
+        const legs = smooth(505, 600, y);
+        W.legL[i] = x < mx ? legs : 0;
+        W.legR[i] = x >= mx ? legs : 0;
+      }
       W.chest[i] = gauss(x, y, mx, neck[1] + 65, gap * 0.8, gap * 0.52);
       W.spine[i] = smooth(495, 360, y);
     }
@@ -329,6 +349,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
 
   function deform(pose, P, t) {
     const { rest, pos, n, W, L, height, offsetX } = pose, q = { x: 0, y: 0 };
+    const kick = P.kick * Math.sin(t * 5.5);
     const liftFar = P.hairLift * 15, spreadFar = P.hairLift * 9, { neck, mx } = L;
     for (let i = 0; i < n; i++) {
       q.x = rest[i * 2]; q.y = rest[i * 2 + 1];
@@ -345,8 +366,14 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       if (W.earR[i]) rotateAround(q, L.earPivotR[0], L.earPivotR[1], P.earR * W.earR[i]);
       if (W.ahoge[i]) rotateAround(q, L.ahogeRoot[0], L.ahogeRoot[1], P.ahoge * W.ahoge[i]);
       if (W.skirt[i]) { q.x += W.skirt[i] * P.skirt; q.y -= W.skirt[i] * P.hairLift * 3; }
-      if (W.legL[i]) q.x += W.legL[i] * P.kick * Math.sin(t * 5.5);
-      if (W.legR[i]) q.x += W.legR[i] * P.kick * Math.sin(t * 5.5 + Math.PI);
+      const left = W.legL[i], right = W.legR[i];
+      if (left || right) {
+        if (L.bootMid != null) {
+          // Bend below the hem, then carry each boot as a unit along a short arc.
+          q.x += (left + right) * P.legSwing + (right * P.stepR - left * P.stepL) * 8;
+          q.y -= (left * P.stepL ** 2 + right * P.stepR ** 2) * 14;
+        } else q.x += (left - right) * kick;
+      }
       if (W.chest[i]) q.y -= W.chest[i] * P.breath;
       // Head turn parallax: features slide one way, the far hair the other.
       if (W.face[i]) { q.x += W.face[i] * P.lookX * 6; q.y += W.face[i] * P.lookY * 4; }

@@ -83,6 +83,57 @@ function tailRun() {
   return { animator, step, dt };
 }
 
+test('the eyes lead the head and both ease back when tracking stops', () => {
+  for (const fps of [20, 30, 60]) {
+    const H = loadBehavior();
+    const animator = H.createAnimator({ setStash() {}, setClones() {} });
+    const step = gaze => animator.update(1 / fps, 0, { vx: 0, vy: 0, gaze }).P;
+    const right = { x: 1, y: -1 };
+    const first = step(right);
+    assert.ok(first.lookX > 0 && first.lookX < 1);
+    assert.ok(first.head > 0 && first.head / 0.052 < first.lookX);
+    assert.ok(first.nod < 0);
+    for (let i = 1; i < fps; i++) step(right);
+    const turn = step({ x: -1, y: 1 });
+    assert.ok(turn.head > 0 && turn.lookX < 0.8);
+    const release = step();
+    assert.ok(release.head > 0 && release.head < turn.head);
+    for (let i = 0; i < fps; i++) step();
+    assert.ok(Math.abs(step().head) < 0.001);
+  }
+});
+
+test('a sleeping pet ignores the pointer and typing still draws her eyes down at rest', () => {
+  const { animator, step } = tailRun();
+  const input = { vx: 0, vy: 0, gaze: { x: 1, y: -1 } };
+  animator.setState('sleeping');
+  assert.equal(step(input).lookX, 0);
+  animator.setState('idle');
+  assert.ok(step({ ...input, typing: true }).lookY > 0);
+  assert.equal(step(input).head, 0, 'reduced motion suppresses cursor tilt');
+});
+
+test('lifted boots alternate, trail the drag and settle after release', () => {
+  const { animator, step } = tailRun();
+  animator.override('dragged', 1e9);
+  const right = { vx: 2400, vy: 0 };
+  const reduced = step(right);
+  assert.equal(reduced.stepL + reduced.stepR + Math.abs(reduced.legSwing), 0);
+  animator.setReducedMotion(false);
+  const frames = Array.from({ length: 60 }, () => step(right));
+  assert.ok(frames[12].stepL > frames[12].stepR);
+  assert.ok(frames[39].stepR > frames[39].stepL);
+  assert.ok(frames.every(p => p.legSwing < 0 && p.legSwing >= -14));
+  assert.ok(step({ vx: -2400, vy: 0 }).legSwing < 0, 'the feet cannot reverse instantly');
+  for (let i = 0; i < 120; i++) step();
+  const held = step();
+  assert.ok(held.stepL + held.stepR < frames[12].stepL + frames[12].stepR);
+  animator.clearOverride('dragged');
+  for (let i = 0; i < 60; i++) step();
+  const rest = step();
+  assert.ok(rest.stepL + rest.stepR + Math.abs(rest.legSwing) < 0.001);
+});
+
 test('the tail phase stays smooth through state changes, however long she has been running', () => {
   const { animator, step, dt } = tailRun();
   animator.override('dragged', 1e9);

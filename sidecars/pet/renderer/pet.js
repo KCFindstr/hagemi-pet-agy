@@ -133,6 +133,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, outfit = 'default';
 
   function resolvePose(name) {
+    // A lifted copy shares the compressed surprise art, but has its own leg weights and no floor.
+    if (name === 'lifted') return { ...resolvePose(HAGEMI.STATES.dragged.pose), cacheKey: outfit + ':lifted' };
     const winter = outfit === 'winter' && HAGEMI.outfits?.winter;
     // A festival with no winter art of its own keeps its costume rather than a stand-in pose.
     if (winter && winter[name] && !(winter[name].alias && name.startsWith('fest_'))) {
@@ -1809,22 +1811,16 @@ HAGEMI.boot = async function boot(send, options = {}) {
       animator.override(dockState, 1200);
     }
 
-    const frameData = animator.update(dt, clock, { vx, vy });
-    const { P } = frameData;
-    usePose(frameData.poseName);
-
-    // She watches the cursor when it is active, the keyboard while you type.
-    if (settings.followCursor) {
-      const fresh = now - lastPointerAt < 3500;
-      if (fresh && !['sleeping', 'sulk', 'exhausted'].includes(frameData.activeName)) {
-        const dx = (pointerX - x) / 420, dy = (pointerY - (y - spriteH * 0.2)) / 340;
-        const weight = frameData.activeName === 'idle' ? 1 : 0.35;
-        P.lookX = lerp(P.lookX, clamp(dx, -1, 1), weight);
-        P.lookY = lerp(P.lookY, clamp(dy, -1, 1), weight);
-        P.head += clamp(dx, -1, 1) * 0.04 * weight;
-      }
+    // Aim from the painted eyes, including the offset of a pose peeking around the wall.
+    let gaze = null;
+    if (current && settings.followCursor && pointerX >= 0 && pointerY >= 0 && now - lastPointerAt < 3500) {
+      const eyeX = x + (current.offsetX + current.L.mx - STAGE.cx) * scale;
+      const eyeY = y + (current.L.my - STAGE.h / 2) * scale;
+      gaze = { x: Math.tanh((pointerX - eyeX) / 320), y: Math.tanh((pointerY - eyeY) / 260) };
     }
-    if (now - lastKeyAt < 1600 && frameData.activeName === 'idle') P.lookY = lerp(P.lookY, 0.85, 0.75);
+    const frameData = animator.update(dt, clock, { vx, vy, gaze, typing: now - lastKeyAt < 1600 });
+    const { P } = frameData;
+    usePose(frameData.activeName === 'dragged' ? 'lifted' : frameData.poseName);
 
     // Wall-clock, not frame count: a slow frame must not stretch the overlap into a ghost.
     if (fade < 1) {
