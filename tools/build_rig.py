@@ -480,6 +480,21 @@ def make_tail(image, entry, manual):
     rim = tail_mask & morph(pockets, 7) & (rgba[..., :3].min(axis=2) > 200)
     tail_mask = tail_mask & ~rim
     pockets = pockets | rim
+    if OVERRIDES.get('singleTuft'):
+        # A seed sometimes scoops up a loose lock of hair, or the edge of
+        # a tassel. Clip across the attachment, then keep one solid tuft.
+        # Don't let translucent ground shadows bridge otherwise separate pieces.
+        clip = manual.get('tailClip')
+        if clip:
+            region = Image.new('1', image.size)
+            ImageDraw.Draw(region).polygon(list(map(tuple, clip)), fill=1)
+            tail_mask &= np.asarray(region)
+        solid = largest_component(tail_mask & (rgba[..., 3] >= 100))
+        tail_mask = solid | (tail_mask & morph(solid, 5) & (rgba[..., 3] < 100))
+        if solid.sum() < 400:
+            raise ValueError("Empty tail after clipping")
+        # The painted winter sprites have real transparency and white clothing.
+        pockets[:] = False
     removed = tail_mask | pockets
     ys, xs = np.nonzero(removed)
     x0, y0, x1, y1 = max(0, xs.min() - 1), max(0, ys.min() - 1), min(image.width, xs.max() + 2), min(image.height, ys.max() + 2)
@@ -528,8 +543,11 @@ def main():
         if 'tail' in manual:
             entry['tail'] = manual['tail']
         if tails_only:
-            if 'blink' in previous.get(name, {}):
-                entry['blink'] = previous[name]['blink']
+            # Rebuilding masks must not re-estimate an already tuned face or ears.
+            if name in previous:
+                entry = {k: v for k, v in previous[name].items() if k not in ('tail', 'tailRect')}
+                if 'tail' in manual:
+                    entry['tail'] = manual['tail']
         elif eyes and not manual.get('noBlink'):
             patch, at = make_blink(image, eyes, art, donor)
             patch.save(blink_dir / f'{name}.webp', 'WEBP', quality=90, method=6)

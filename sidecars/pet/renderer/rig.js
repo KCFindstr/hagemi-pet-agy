@@ -234,6 +234,33 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     return { vao, uvBuffer, indexBuffer, positionBuffer, count: indices.length, rest, pos: new Float32Array(n * 2), n, along, root: [rest[start * 2], rest[start * 2 + 1]], texture: makeTexture(bitmap) };
   }
 
+  // A cropped root can span the full width of a tassel. Bind the whole cut to the
+  // body triangle beneath it, fading into free motion over the next few cells.
+  // The underpaint marks the actual contact edge, even on a backwards curl.
+  function bindSeam(tail, under, rect, used, cols) {
+    const { grid, w, step } = alphaGrid(under);
+    const seam = [];
+    for (let i = 0; i < grid.length; i++) {
+      if (grid[i] > 32) seam.push([rect[0] + (i % w + 0.5) * step, rect[1] + (Math.floor(i / w) + 0.5) * step]);
+    }
+    const pins = [];
+    for (let i = 0; i < tail.n; i++) {
+      const x = tail.rest[i * 2], y = tail.rest[i * 2 + 1];
+      let d2 = Infinity;
+      for (const [sx, sy] of seam) d2 = Math.min(d2, (x - sx) ** 2 + (y - sy) ** 2);
+      const weight = 1 - smooth(9, 54, Math.sqrt(d2));
+      if (!weight) continue;
+      const col = Math.floor(x / CELL), row = Math.floor(y / CELL);
+      const u = x / CELL - col, v = y / CELL - row, k = row * cols + col;
+      const first = u + v <= 1;
+      const a = used[first ? k : k + cols + 1], b = used[k + 1], c = used[k + cols];
+      if (!(a >= 0 && b >= 0 && c >= 0)) continue;
+      pins.push({ i: i * 2, a: a * 2, b: b * 2, c: c * 2, weight,
+        wa: Math.abs(1 - u - v), wb: first ? u : 1 - v, wc: first ? v : 1 - u });
+    }
+    return pins;
+  }
+
   function buildPose(name, bitmap, blinkBitmap, tailBitmap, underBitmap, cutBitmap, info) {
     const width = bitmap.width, height = bitmap.height, offsetX = offsetFor(name, info), alpha = alphaGrid(bitmap);
     const cols = Math.ceil(width / CELL) + 1, rows = Math.ceil(height / CELL) + 1;
@@ -295,6 +322,9 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     if (name === 'surprised') L.bootMid = info === HAGEMI.outfits?.winter?.surprised ? 295 : 260;
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
+    if (tail && underBitmap && Object.values(HAGEMI.outfits?.winter || {}).includes(info)) {
+      tail.pins = bindSeam(tail, underBitmap, info.tailRect, used, cols);
+    }
     return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
   }
 
@@ -417,6 +447,15 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       q.y = height + (q.y - height) * (1 + P.squash);
       pos[i * 2] = q.x + offsetX;
       pos[i * 2 + 1] = q.y;
+    }
+    if (tail.pins) {
+      const body = pose.pos;
+      for (const { i, a, b, c, weight, wa, wb, wc } of tail.pins) {
+        for (let j = 0; j < 2; j++) {
+          const target = body[a + j] * wa + body[b + j] * wb + body[c + j] * wc;
+          pos[i + j] += (target - pos[i + j]) * weight;
+        }
+      }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, tail.positionBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);
