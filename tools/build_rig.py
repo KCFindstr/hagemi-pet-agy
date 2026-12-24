@@ -197,15 +197,17 @@ def make_blink(image, eyes, art, donor):
     (lx, ly), (rx, ry) = eyes
     gap = max(40.0, rx - lx)
     k = gap / donor['gap']
-    pad = gap * 0.66
-    x0, y0 = int(max(0, lx - pad)), int(max(0, min(ly, ry) - pad * 0.78))
-    x1, y1 = int(min(image.width, rx + pad)), int(min(image.height, max(ly, ry) + pad * 0.62))
+    cover_top = donor.get('coverTop', 0.42)
+    cover_bot = donor.get('coverBot', 0.32)
+    pad = gap * (0.74 if cover_top > 0.44 else 0.66)
+    x0, y0 = int(max(0, lx - pad)), int(max(0, min(ly, ry) - pad * 0.82))
+    x1, y1 = int(min(image.width, rx + pad)), int(min(image.height, max(ly, ry) + pad * 0.66))
     patch = image.crop((x0, y0, x1, y1))
     mask = Image.new('L', patch.size, 0)
     draw = ImageDraw.Draw(mask)
     for (ex, ey), side in zip(eyes, (-1, 1)):
         cx, cy = ex - x0 + side * gap * 0.05, ey - y0
-        draw.ellipse((cx - gap * 0.46, cy - gap * 0.42, cx + gap * 0.46, cy + gap * 0.32), fill=255)
+        draw.ellipse((cx - gap * 0.46, cy - gap * cover_top, cx + gap * 0.46, cy + gap * cover_bot), fill=255)
     rgba = np.asarray(patch, dtype=np.float32)
     maximum = rgba[..., :3].max(axis=2)
     minimum = rgba[..., :3].min(axis=2)
@@ -227,11 +229,13 @@ def make_blink(image, eyes, art, donor):
     out[..., 3] = soft.astype(np.uint8)
     result = Image.fromarray(out, 'RGBA')
     tilt = np.degrees(np.arctan2(ry - ly, rx - lx))
+    lash_x = donor.get('lashX', 0.04)
+    lash_y = donor.get('lashY', 0.1)
     for side, (ex, ey) in zip(('L', 'R'), eyes):
         piece = art[side]
         scaled = piece.resize((max(1, int(piece.width * k)), max(1, int(piece.height * k))), Image.LANCZOS)
         rotated = scaled.rotate(donor['tilt'] - tilt, resample=Image.BICUBIC, expand=True)
-        at = (int(ex - x0 - rotated.width / 2 + (-1 if side == 'L' else 1) * gap * 0.04), int(ey - y0 - rotated.height / 2 + gap * 0.1))
+        at = (int(ex - x0 - rotated.width / 2 + (-1 if side == 'L' else 1) * gap * lash_x), int(ey - y0 - rotated.height / 2 + gap * lash_y))
         layer = Image.new('RGBA', result.size, (0, 0, 0, 0))
         layer.paste(rotated, at, rotated)
         result = Image.alpha_composite(result, layer)

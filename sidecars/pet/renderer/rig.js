@@ -171,27 +171,48 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       rest[i * 2] = points[i * 2] + x0; rest[i * 2 + 1] = points[i * 2 + 1] + y0;
       uvs[i * 2] = points[i * 2] / w; uvs[i * 2 + 1] = points[i * 2 + 1] / h;
     }
-    // Distance along the tail, walked over the mesh from the root: a curled tail stays continuous
-    // here, where straight-line distance would tear it where it passes close to itself.
     let start = 0, best = Infinity;
     for (let i = 0; i < n; i++) {
       const d = Math.hypot(rest[i * 2] - root[0], rest[i * 2 + 1] - root[1]);
       if (d < best) { best = d; start = i; }
     }
-    const links = Array.from({ length: n }, () => []);
-    for (const [a, b] of edges) { links[a].push(b); links[b].push(a); }
-    const walked = new Float32Array(n).fill(Infinity), queue = [start];
-    walked[start] = 0;
-    for (let head = 0; head < queue.length; head++) {
-      const i = queue[head];
-      for (const j of links[i]) {
-        if (walked[j] === Infinity) { walked[j] = walked[i] + step; queue.push(j); }
-      }
-    }
-    let longest = 1;
-    for (let i = 0; i < n; i++) if (walked[i] !== Infinity && walked[i] > longest) longest = walked[i];
     const along = new Float32Array(n);
-    for (let i = 0; i < n; i++) along[i] = walked[i] === Infinity ? 1 : walked[i] / longest;
+    if (info.tail && info.tail.length >= 2) {
+      const pts = info.tail, segs = [];
+      let totalLen = 0;
+      for (let s = 0; s < pts.length - 1; s++) {
+        const dx = pts[s + 1][0] - pts[s][0], dy = pts[s + 1][1] - pts[s][1];
+        const len = Math.hypot(dx, dy) || 1;
+        segs.push({ ax: pts[s][0], ay: pts[s][1], dx, dy, len2: dx * dx + dy * dy, len, acc: totalLen });
+        totalLen += len;
+      }
+      totalLen = totalLen || 1;
+      for (let i = 0; i < n; i++) {
+        const vx = rest[i * 2], vy = rest[i * 2 + 1];
+        let bestD = Infinity, bestU = 0;
+        for (const sg of segs) {
+          const t = clamp(((vx - sg.ax) * sg.dx + (vy - sg.ay) * sg.dy) / sg.len2, 0, 1);
+          const px = sg.ax + sg.dx * t, py = sg.ay + sg.dy * t;
+          const d = (vx - px) ** 2 + (vy - py) ** 2;
+          if (d < bestD) { bestD = d; bestU = (sg.acc + t * sg.len) / totalLen; }
+        }
+        along[i] = bestU;
+      }
+    } else {
+      const links = Array.from({ length: n }, () => []);
+      for (const [a, b] of edges) { links[a].push(b); links[b].push(a); }
+      const walked = new Float32Array(n).fill(Infinity), queue = [start];
+      walked[start] = 0;
+      for (let head = 0; head < queue.length; head++) {
+        const i = queue[head];
+        for (const j of links[i]) {
+          if (walked[j] === Infinity) { walked[j] = walked[i] + step; queue.push(j); }
+        }
+      }
+      let longest = 1;
+      for (let i = 0; i < n; i++) if (walked[i] !== Infinity && walked[i] > longest) longest = walked[i];
+      for (let i = 0; i < n; i++) along[i] = walked[i] === Infinity ? 1 : walked[i] / longest;
+    }
 
     const positionBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
@@ -303,8 +324,8 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     };
     for (let i = 0; i < n; i++) {
       const x = rest[i * 2], y = rest[i * 2 + 1];
-      W.head[i] = 1 - smooth(neck[1] - 22, neck[1] + 23 + 0.22 * Math.abs(x - neck[0]), y);
-      W.face[i] = gauss(x, y, mx, my + gap * 0.1, gap, gap * 0.66);
+      W.head[i] = 1 - smooth(neck[1] - 28, neck[1] + 2, y);
+      W.face[i] = gauss(x, y, mx, my + gap * 0.06, gap * 0.92, gap * 0.5);
       W.back[i] = smooth(gap * 1.25, gap * 1.95, Math.hypot(x - crown[0], y - crown[1])) * smooth(neck[1] + 8, neck[1] - 85, y);
       if (L.earL) W.earL[i] = axis(x, y, L.earPivotL[0], L.earPivotL[1], L.earL[0], L.earL[1], -0.1, 0.55, gap * 0.48);
       if (L.earR) W.earR[i] = axis(x, y, L.earPivotR[0], L.earPivotR[1], L.earR[0], L.earR[1], -0.1, 0.55, gap * 0.48);
@@ -389,7 +410,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     const followX = smooth(430, 515, root[1]) * smooth(575, 530, root[1]) * P.skirt;
     for (let i = 0; i < n; i++) {
       q.x = rest[i * 2]; q.y = rest[i * 2 + 1];
-      const u = along[i], wave = P.tailAmp * Math.sin(P.tailPhase - u * 3.2);
+      const u = along[i], wave = P.tailAmp * Math.sin(P.tailPhase - u * 1.4);
       rotateAround(q, root[0], root[1], (wave * 0.72 + P.tailBase + P.tailSpring) * u * (0.35 + u * 0.65));
       q.x += followX;
       q.x = L.mx + (q.x - L.mx) * (1 - P.squash * 0.55);

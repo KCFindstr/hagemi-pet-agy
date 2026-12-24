@@ -256,8 +256,8 @@ HAGEMI.createAnimator = function createAnimator(fx) {
       target.lookX = lerp(target.lookX, gaze.x, weight);
       target.lookY = lerp(target.lookY, gaze.y, weight);
       if (!reducedMotion && !S.docked) {
-        target.head += gaze.x * 0.052 * weight;
-        target.nod += gaze.y * 3.6 * weight;
+        target.head += gaze.x * 0.032 * weight;
+        target.nod += gaze.y * 2.2 * weight;
       }
     }
     if (motion.typing && resting) target.lookY = lerp(target.lookY, 0.85, 0.75);
