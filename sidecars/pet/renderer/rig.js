@@ -271,7 +271,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
 
     const L = landmarksFor(info, width, height);
     // The boots meet off-centre relative to the tilted face.
-    if (name === 'surprised') L.bootMid = info === HAGEMI.outfits?.winter?.surprised ? 283 : 260;
+    if (name === 'surprised') L.bootMid = info === HAGEMI.outfits?.winter?.surprised ? 295 : 260;
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
     return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
