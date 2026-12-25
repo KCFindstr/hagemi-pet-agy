@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
+import { createCrossDisplayTracker } from '../desktop/cross-display.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
 
@@ -248,4 +249,42 @@ test('RendererBridge removes a pet whose mount finishes after a pause', async ()
   assert.equal(closed, 1);
   assert.equal(bridge.sessions.size, 0);
   assert.equal(bridge.health.state, 'paused');
+});
+
+test('cross-display drag switches only after dwelling in another display and respects cooldown', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const tracker = createCrossDisplayTracker({ dwellMs: 320, cooldownMs: 500 });
+
+  // Not dragging: never switches.
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 0 }), null);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1000 }), null);
+
+  // Dragging near the edge inside the current display: does not switch (edge docking still works).
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1919, y: 400 }, currentId: 1, displays, now: 1100 }), null);
+
+  // Enters display 2, leaves before dwell finishes: timer resets.
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1200 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1450 }), null);
+  assert.equal(tracker.check({ point: { x: 1900, y: 400 }, currentId: 1, displays, now: 1500 }), null);
+
+  // Re-enters display 2 and dwells for 320ms: switches to display 2.
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1600 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1919 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1920 })?.id, 2);
+
+  // Cooldown prevents immediately bouncing back to display 1.
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2000 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2419 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2420 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2740 })?.id, 1);
+
+  // Releasing drag clears pending dwell.
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3300 }), null);
+  tracker.setDragging(false);
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3650 }), null);
 });

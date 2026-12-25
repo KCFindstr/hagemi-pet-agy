@@ -1600,7 +1600,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
   }
 
-  let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0;
+  let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0, justCrossedUntil = 0;
   listen(hit, 'pointerdown', event => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -1622,6 +1622,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         docked = null;
       }
       animator.override('dragged', 1e9);
+      desk?.setDragging?.(true);
       send({ type: 'touch', kind: 'grab' });
     }
     dragging.px = event.clientX;
@@ -1631,12 +1632,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
     const now = performance.now(), wasDrag = dragging.moved, heldAt = dragging.at, startY = dragging.startY;
     dragging = null;
+    desk?.setDragging?.(false);
     if (wasDrag) {
       animator.clearOverride('dragged');
       if (shakeFlips >= 4) {
         animator.override('dizzy', 3200);
         send({ type: 'touch', kind: 'shaken' });
-      } else if (x < spriteW * 0.2 || x > viewW() - spriteW * 0.2) {
+      } else if (now >= justCrossedUntil && (x < spriteW * 0.2 || x > viewW() - spriteW * 0.2)) {
         docked = x < spriteW * 0.2 ? 'left' : 'right';
         vx = vy = 0;
         keepInBounds();
@@ -1702,6 +1704,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (point.x !== pointerX || point.y !== pointerY) lastPointerAt = performance.now();
     pointerX = point.x;
     pointerY = point.y;
+    if (dragging && dragging.moved) {
+      dragging.px = point.x;
+      dragging.py = point.y;
+    }
     systemIdleMs = Number.isFinite(point.idleMs) ? point.idleMs : systemIdleMs;
     syncDesktop();
   });
@@ -1711,7 +1717,27 @@ HAGEMI.boot = async function boot(send, options = {}) {
     else if (name === 'pause') send({ type: 'desktop', action: 'pause' });
     else if (name === 'unhide') patch({ hidden: false, hiddenUntil: 0 });
   });
-  desk?.onDisplay(id => send({ type: 'settings', patch: { desktopDisplay: id } }));
+  desk?.onDisplay((id, local) => {
+    send({ type: 'settings', patch: { desktopDisplay: id } });
+    if (!local || !Number.isFinite(local.x) || !Number.isFinite(local.y)) return;
+    const w = Math.max(1, local.width || viewW()), h = Math.max(1, local.height || viewH());
+    const mx = spriteW * 0.28, my = spriteH * 0.22;
+    x = clamp(local.x, mx, Math.max(mx, w - mx));
+    y = clamp(local.y, my, Math.max(my, h - my));
+    vx = vy = 0;
+    shakeFlips = 0;
+    docked = null;
+    anchor = { x: x / w, y: y / h };
+    justCrossedUntil = performance.now() + 600;
+    if (dragging) {
+      dragging.px = local.x;
+      dragging.py = local.y;
+      dragging.offsetX = 0;
+      dragging.offsetY = 0;
+    } else {
+      savePosition();
+    }
+  });
   // Only the time of the keystroke is ever used; the key itself is never read.
   listen(window, 'keydown', () => { lastKeyAt = performance.now(); }, { passive: true, capture: true });
   listen(window, 'resize', () => { applySize(); settle(); if (chatOpen()) placeChat(); }, { passive: true });
@@ -1873,7 +1899,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     rig.destroy();
     fx.clear();
     host.remove();
-    if (desk) { desk.setInteractive(false); desk.setFocus(false); }
+    if (desk) { desk.setDragging?.(false); desk.setInteractive(false); desk.setFocus(false); }
   }
 
   function receive(message) {

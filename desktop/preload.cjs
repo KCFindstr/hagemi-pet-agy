@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('hagemiDesktop', {
   setInteractive: value => ipcRenderer.send('hagemi:interactive', !!value),
+  setDragging: value => ipcRenderer.send('hagemi:dragging', !!value),
   setFocus: value => ipcRenderer.send('hagemi:focus', !!value),
   setHidden: value => ipcRenderer.send('hagemi:hidden', !!value),
   setLabels: labels => ipcRenderer.send('hagemi:labels', labels && typeof labels === 'object' ? labels : {}),
@@ -11,5 +12,5 @@ contextBridge.exposeInMainWorld('hagemiDesktop', {
   shortcut: () => ipcRenderer.invoke('hagemi:shortcut'),
   onCursor: callback => ipcRenderer.on('hagemi:cursor', (_event, point) => callback(point)),
   onCommand: callback => ipcRenderer.on('hagemi:command', (_event, name) => callback(name)),
-  onDisplay: callback => ipcRenderer.on('hagemi:display', (_event, id) => callback(id)),
+  onDisplay: callback => ipcRenderer.on('hagemi:display', (_event, id, local) => callback(id, local)),
 });
