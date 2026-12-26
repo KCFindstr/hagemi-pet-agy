@@ -8,6 +8,7 @@ import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, nat
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCrossDisplayTracker } from './cross-display.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.HAGEMI_PANEL_PORT);
@@ -39,12 +40,13 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 let win = null, tray = null, interactive = false, focused = false, shown = true;
+const crossDisplay = createCrossDisplayTracker();
 // Her own "Hide for 1 hour" hides her inside a window that is still shown.
 let petHidden = false;
 let displayId = Number(process.env.HAGEMI_DESKTOP_DISPLAY) || null;
 let labels = { show: 'Show Hagemi', hide: 'Hide Hagemi', chat: 'Chat with Hagemi…', settings: 'Settings…', display: 'Move to display', pause: 'Back to the side pane', shortcut: 'Show or hide' };
 
-const display = () => screen.getAllDisplays().find(d => d.id === displayId) || screen.getPrimaryDisplay();
+const display = (displays = screen.getAllDisplays()) => displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
 const alive = () => win && !win.isDestroyed();
 const fromPage = event => alive() && event.sender === win.webContents;
 const command = name => { if (alive()) win.webContents.send('hagemi:command', name); };
@@ -108,10 +110,18 @@ function create() {
   win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault(); });
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   // The sidecar may still be starting, or restarting after an update.
+  const resetPageState = () => {
+    crossDisplay.reset();
+    if (interactive) { interactive = false; if (alive()) win.setIgnoreMouseEvents(true); }
+    if (focused) { focused = false; if (alive()) { win.blur(); win.setFocusable(false); } }
+    if (petHidden) { petHidden = false; buildTray(); }
+  };
   win.webContents.on('did-fail-load', (_event, code) => { if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
-  win.webContents.on('render-process-gone', () => setTimeout(() => alive() && win.loadURL(PAGE), 1000));
-  // A fresh page tells again whether she is hiding.
-  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => { if (isMainFrame && petHidden) { petHidden = false; buildTray(); } });
+  win.webContents.on('render-process-gone', () => { resetPageState(); setTimeout(() => alive() && win.loadURL(PAGE), 1000); });
+  // A fresh page tells again whether she is hiding or catching the mouse.
+  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => {
+    if (isMainFrame) resetPageState();
+  });
   win.once('ready-to-show', () => { if (shown) win.showInactive(); });
   win.loadURL(PAGE);
   if (process.env.HAGEMI_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
@@ -122,7 +132,13 @@ function create() {
 let lastPoint = { x: NaN, y: NaN }, lastSentAt = 0;
 function pollCursor() {
   if (!alive() || !shown) return;
-  const point = screen.getCursorScreenPoint(), bounds = win.getBounds(), now = Date.now();
+  const point = screen.getCursorScreenPoint(), now = performance.now();
+  if (crossDisplay.isDragging()) {
+    const displays = screen.getAllDisplays();
+    const target = crossDisplay.check({ point, currentId: display(displays).id, displays, now });
+    if (target) moveTo(target.id, point);
+  }
+  const bounds = win.getBounds();
   if (point.x === lastPoint.x && point.y === lastPoint.y && now - lastSentAt < 1000) return;
   lastPoint = point;
   lastSentAt = now;
@@ -133,6 +149,11 @@ ipcMain.on('hagemi:interactive', (event, value) => {
   if (!fromPage(event) || !!value === interactive) return;
   interactive = !!value;
   win.setIgnoreMouseEvents(!interactive);
+});
+
+ipcMain.on('hagemi:dragging', (event, value) => {
+  if (!fromPage(event)) return;
+  crossDisplay.setDragging(value);
 });
 
 // Typing in the chat or settings needs focus; the rest of the time she must never steal it.
@@ -184,10 +205,15 @@ ipcMain.handle('hagemi:capture', async event => {
   }
 });
 
-function moveTo(id) {
+function moveTo(id, cursorPoint = null) {
   displayId = id;
   fit();
-  if (alive()) win.webContents.send('hagemi:display', id);
+  const bounds = alive() ? win.getBounds() : display().workArea;
+  const local = cursorPoint
+    ? { x: cursorPoint.x - bounds.x, y: cursorPoint.y - bounds.y, width: bounds.width, height: bounds.height }
+    : null;
+  lastPoint = { x: NaN, y: NaN };
+  if (alive()) win.webContents.send('hagemi:display', id, local);
   buildTray();
 }
 

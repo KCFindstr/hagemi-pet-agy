@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
+import { createCrossDisplayTracker } from '../desktop/cross-display.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
 
@@ -248,4 +251,298 @@ test('RendererBridge removes a pet whose mount finishes after a pause', async ()
   assert.equal(closed, 1);
   assert.equal(bridge.sessions.size, 0);
   assert.equal(bridge.health.state, 'paused');
+});
+
+test('cross-display drag switches only after dwelling in another display and respects cooldown', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const tracker = createCrossDisplayTracker({ dwellMs: 320, cooldownMs: 500 });
+
+  // Not dragging: never switches.
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 0 }), null);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1000 }), null);
+
+  // Dragging near the edge inside the current display: does not switch (edge docking still works).
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1919, y: 400 }, currentId: 1, displays, now: 1100 }), null);
+
+  // Enters display 2, leaves before dwell finishes: timer resets.
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1200 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1450 }), null);
+  assert.equal(tracker.check({ point: { x: 1900, y: 400 }, currentId: 1, displays, now: 1500 }), null);
+
+  // Re-enters display 2 and dwells for 320ms: switches to display 2.
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1600 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1919 }), null);
+  assert.equal(tracker.check({ point: { x: 1940, y: 400 }, currentId: 1, displays, now: 1920 })?.id, 2);
+
+  // Cooldown prevents immediately bouncing back to display 1.
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2000 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2419 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2420 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 2740 })?.id, 1);
+
+  // Releasing drag clears pending dwell.
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3300 }), null);
+  tracker.setDragging(false);
+  assert.equal(tracker.isDragging(), false);
+  tracker.setDragging(true);
+  assert.equal(tracker.isDragging(), true);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3650 }), null);
+});
+
+test('cross-display drag clears cooldown on release so a fresh drag switches after normal dwell', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const tracker = createCrossDisplayTracker({ dwellMs: 320, cooldownMs: 500 });
+
+  // Switch from display 1 to display 2 at t=1320 (starts 500ms cooldown until t=1820).
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1000 }), null);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1320 })?.id, 2);
+
+  // Release and start a brand new drag back toward display 1 during the old cooldown window.
+  tracker.setDragging(false);
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1370 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1689 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1690 })?.id, 1);
+});
+
+test('cross-display drag prioritizes the current display when mixed-DPI bounds overlap', () => {
+  // Display 1 and Display 2 overlap across x = [1916, 1924).
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1924, height: 1080 } },
+    { id: 2, bounds: { x: 1916, y: 0, width: 1920, height: 1080 } },
+  ];
+  const tracker = createCrossDisplayTracker({ dwellMs: 320, cooldownMs: 500 });
+  tracker.setDragging(true);
+
+  // Still inside display 1's bounds at x=1918: never switches to display 2.
+  assert.equal(tracker.check({ point: { x: 1918, y: 400 }, currentId: 1, displays, now: 1000 }), null);
+  assert.equal(tracker.check({ point: { x: 1918, y: 400 }, currentId: 1, displays, now: 1500 }), null);
+
+  // Moves past display 1 into display 2 only (x=1930): switches after 320ms.
+  assert.equal(tracker.check({ point: { x: 1930, y: 400 }, currentId: 1, displays, now: 1600 }), null);
+  assert.equal(tracker.check({ point: { x: 1930, y: 400 }, currentId: 1, displays, now: 1920 })?.id, 2);
+
+  // Back in the overlap band while on display 2 (x=1920, after cooldown): stays on display 2 without ping-ponging.
+  assert.equal(tracker.check({ point: { x: 1920, y: 400 }, currentId: 2, displays, now: 2600 }), null);
+  assert.equal(tracker.check({ point: { x: 1920, y: 400 }, currentId: 2, displays, now: 3100 }), null);
+});
+
+test('desktop renderer handles cross-display landing races, late resize, same-pixel settle save, and lost capture', async () => {
+  const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+  let now = 1000, rafCb = null;
+  const sent = [], dragCalls = [], elements = [];
+
+  const makeTarget = () => {
+    const map = new Map();
+    return {
+      listeners: map,
+      addEventListener(type, fn) {
+        if (!map.has(type)) map.set(type, []);
+        map.get(type).push(fn);
+      },
+      emit(type, event = {}) {
+        for (const fn of [...(map.get(type) || [])]) fn({ preventDefault() {}, stopPropagation() {}, ...event });
+      },
+    };
+  };
+  const makeEl = tag => {
+    const t = makeTarget();
+    const classes = new Set();
+    const el = {
+      tag, id: '', type: '', textContent: '', value: '', min: '0', max: '100', step: '1', clientWidth: 120, clientHeight: 40,
+      offsetWidth: 140, offsetHeight: 48, isConnected: true, children: [],
+      style: { cssText: '', setProperty() {}, getPropertyValue: () => '' },
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach(c => classes.add(c)),
+        remove: (...cs) => cs.forEach(c => classes.delete(c)),
+        toggle: (c, on) => (on === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : on ? classes.add(c) : classes.delete(c)),
+        contains: c => classes.has(c),
+      },
+      setAttribute() {},
+      removeAttribute() {},
+      appendChild(child) { el.children.push(child); return child; },
+      replaceChildren(...items) { el.children = [...items]; },
+      remove() {},
+      contains(other) { return other === el || el.children.some(c => c.contains?.(other)); },
+      setPointerCapture() {},
+      getContext: () => ({ fillStyle: '', clearRect() {}, fillRect() {}, drawImage() {}, getImageData: () => ({ data: [0, 0, 0, 0] }) }),
+      addEventListener: t.addEventListener,
+      emit: t.emit,
+      attachShadow() {
+        const sr = makeEl('shadow');
+        sr.adoptedStyleSheets = [];
+        sr.activeElement = null;
+        sr.elementFromPoint = () => null;
+        return sr;
+      },
+    };
+    elements.push(el);
+    return el;
+  };
+
+  let onCursorCb = null, onDisplayCb = null;
+  const hagemiDesktop = {
+    setInteractive() {},
+    setDragging: v => dragCalls.push(v),
+    setFocus() {},
+    setHidden() {},
+    setLabels() {},
+    capture: async () => null,
+    shortcut: async () => '',
+    onCursor: cb => { onCursorCb = cb; },
+    onCommand() {},
+    onDisplay: cb => { onDisplayCb = cb; },
+  };
+
+  const winTarget = makeTarget(), docTarget = makeTarget();
+  const docEl = makeEl('html'), bodyEl = makeEl('body');
+  const win = {
+    innerWidth: 1920, innerHeight: 1040, devicePixelRatio: 1,
+    hagemiDesktop,
+    addEventListener: winTarget.addEventListener,
+    emit: winTarget.emit,
+  };
+  win.window = win;
+  win.top = win;
+
+  const context = {
+    window: win,
+    navigator: { language: 'en-US' },
+    performance: { now: () => now },
+    Date: { now: () => Math.round(now) },
+    CSSStyleSheet: class { replaceSync() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => '', backgroundColor: '' }),
+    document: {
+      hidden: false, documentElement: docEl, body: bodyEl,
+      getElementById: () => null,
+      createElement: makeEl,
+      hasFocus: () => false,
+      addEventListener: docTarget.addEventListener,
+    },
+    requestAnimationFrame: cb => { rafCb = cb; return 1; },
+    cancelAnimationFrame() {},
+    setInterval: () => 1, clearInterval() {},
+    setTimeout: () => 1, clearTimeout() {},
+    HAGEMI: {
+      STAGE: { w: 700, h: 640, cx: 350 }, MARGIN: 40, css: '', rigData: {}, outfits: { winter: {} },
+      createRig: () => ({ resize() {}, draw() {}, destroy() {}, buildPose: () => null, freePose() {} }),
+      createFx: () => ({ resize() {}, draw() {}, clear() {}, burst() {}, setStash() {}, setClones() {}, setCloneImage() {} }),
+    },
+    Math, Number, String, Array, Object, Set, Map, Promise, JSON,
+  };
+  vm.createContext(context);
+  for (const file of ['util.js', 'behavior.js', 'pet.js']) {
+    vm.runInContext(readFileSync(join(rootDir, 'sidecars', 'pet', 'renderer', file), 'utf8'), context);
+  }
+
+  const petInstance = await context.HAGEMI.boot(msg => sent.push(msg), { desktop: true });
+  const hit = elements.find(el => el.className === 'hit');
+  assert.ok(hit && petInstance);
+  const stepFrame = dtMs => { now += dtMs; rafCb(now); };
+
+  // Park and save her at x=98, y=500 on Display 1 (1920x1040).
+  stepFrame(20);
+  hit.emit('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: petInstance.position.x, clientY: petInstance.position.y, timeStamp: now });
+  hit.emit('pointermove', { pointerId: 1, buttons: 1, clientX: 98, clientY: 500, timeStamp: now });
+  for (let i = 0; i < 25; i++) stepFrame(20);
+  hit.emit('pointerup', { pointerId: 1, clientX: 98, clientY: 500, timeStamp: now });
+  for (let i = 0; i < 50; i++) stepFrame(20);
+  const savedOnDisplay1 = sent.filter(m => m.type === 'settings' && m.patch?.desktopPosition).at(-1);
+  assert.ok(savedOnDisplay1);
+  const parkedX = petInstance.position.x;
+  assert.ok(Math.abs(parkedX - 98) < 1 && Math.abs(petInstance.position.y - 500) < 1);
+
+  // Start a mouse drag across the right edge toward Display 2 (2560x1400).
+  sent.length = 0;
+  dragCalls.length = 0;
+  hit.emit('pointerdown', { button: 0, pointerId: 2, pointerType: 'mouse', clientX: parkedX, clientY: 500, timeStamp: now });
+  hit.emit('pointermove', { pointerId: 2, buttons: 1, clientX: 1900, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true]);
+  stepFrame(16);
+
+  // Main process switches to Display 2: first check edge clamping (x=10 clamps to mx ~49.2),
+  // then land at exact parkedX (98, 500) matching Display 1's savedAt pixel coordinates.
+  onDisplayCb(2, { x: 10, y: 500, width: 2560, height: 1400 });
+  assert.ok(petInstance.position.x > 45 && petInstance.position.x < 55);
+  const preCrossStamp = now - 2;
+  onDisplayCb(2, { x: parkedX, y: 500, width: 2560, height: 1400 });
+  const landedX = petInstance.position.x;
+  assert.ok(Math.abs(landedX - parkedX) < 0.01);
+
+  // 1) A stale queued pointermove from before the window moved (clientX=1958) must be ignored.
+  hit.emit('pointermove', { pointerId: 2, buttons: 1, clientX: 1958, clientY: 500, timeStamp: preCrossStamp });
+  stepFrame(16);
+  assert.ok(petInstance.position.x < 150, `stale pointermove jumped her to ${petInstance.position.x}`);
+
+  // 2) Cursor moves further onto Display 2 via onCursor, then a late window resize arrives mid-drag:
+  // resize must not snap her back to the initial landing anchor.
+  onCursorCb({ x: 320, y: 500, idleMs: 0 });
+  for (let i = 0; i < 8; i++) stepFrame(16);
+  const draggedX = petInstance.position.x;
+  assert.ok(draggedX > 250);
+  win.innerWidth = 2560;
+  win.innerHeight = 1400;
+  win.emit('resize');
+  assert.equal(petInstance.position.x, draggedX, 'late resize during drag must not snap back');
+
+  // 3) Drag back near x=98 (within 20% dock zone and matching Display 1's old pixel savedAt!),
+  // release inside the 600ms grace period: she must NOT auto-dock, AND settling must still save
+  // the new 2560x1400 normalized desktopPosition because savedAt was invalidated.
+  onCursorCb({ x: landedX, y: 500, idleMs: 0 });
+  for (let i = 0; i < 12; i++) stepFrame(16);
+  win.emit('pointerup', { pointerId: 2, clientX: landedX, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true, false]);
+  assert.ok(petInstance.position.x > 40, 'grace period suppressed accidental edge docking');
+  for (let i = 0; i < 110; i++) stepFrame(20);
+  const savedOnDisplay2 = sent.filter(m => m.type === 'settings' && m.patch?.desktopPosition).at(-1);
+  assert.ok(savedOnDisplay2, 'invalidated savedAt persisted the new display position');
+  assert.equal(savedOnDisplay2.patch.desktopPosition.dock, undefined);
+  assert.ok(Math.abs(savedOnDisplay2.patch.desktopPosition.x - petInstance.position.x / 2560) < 0.01);
+
+  // 4) Immediate fresh drag before the old 600ms grace would have expired still docks normally on release.
+  onDisplayCb(2, { x: 200, y: 500, width: 2560, height: 1400 });
+  stepFrame(16);
+  hit.emit('pointerdown', { button: 0, pointerId: 3, pointerType: 'mouse', clientX: 200, clientY: 500, timeStamp: now });
+  onCursorCb({ x: 10, y: 500, idleMs: 0 });
+  hit.emit('pointermove', { pointerId: 3, buttons: 1, clientX: 10, clientY: 500, timeStamp: now + 200 });
+  for (let i = 0; i < 10; i++) stepFrame(16);
+  hit.emit('pointerup', { pointerId: 3, clientX: 10, clientY: 500, timeStamp: now });
+  assert.equal(petInstance.position.x, 0, 'fresh drag cleared crossing grace and docked to left wall');
+
+  // 5) OS capture loss mid-drag cancels cleanly and tells main process setDragging(false).
+  dragCalls.length = 0;
+  hit.emit('pointerdown', { button: 0, pointerId: 4, pointerType: 'mouse', clientX: 10, clientY: 500, timeStamp: now });
+  hit.emit('pointermove', { pointerId: 4, buttons: 1, clientX: 300, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true]);
+  hit.emit('lostpointercapture', { pointerId: 4 });
+  assert.deepEqual(dragCalls, [true, false], 'lostpointercapture cleared desktop drag state');
+  const beforeOrphanCursor = petInstance.position.x;
+  onCursorCb({ x: 900, y: 500, idleMs: 0 });
+  stepFrame(20);
+  assert.ok(Math.abs(petInstance.position.x - beforeOrphanCursor) < 50, 'unpressed cursor no longer drags her');
+
+  // 6) An unpressed mouse pointermove (buttons=0) after silent capture loss also cancels drag,
+  // while an unrelated pen hover (different pointerId) does not.
+  dragCalls.length = 0;
+  hit.emit('pointerdown', { button: 0, pointerId: 5, pointerType: 'mouse', clientX: 200, clientY: 500, timeStamp: now });
+  hit.emit('pointermove', { pointerId: 5, buttons: 1, clientX: 260, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true]);
+  win.emit('pointermove', { pointerId: 99, pointerType: 'pen', buttons: 0, clientX: 300, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true], 'unrelated pen hover does not cancel mouse drag');
+  win.emit('pointermove', { pointerId: 5, pointerType: 'mouse', buttons: 0, clientX: 300, clientY: 500, timeStamp: now });
+  assert.deepEqual(dragCalls, [true, false], 'unpressed mouse pointermove cancels stuck drag');
+
+  petInstance.dispose();
 });
