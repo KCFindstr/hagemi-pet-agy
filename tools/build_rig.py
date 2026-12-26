@@ -112,22 +112,58 @@ def top_profile(image):
 
 
 def find_crown(image, eyes):
-    """Ahoge tip and ear tips: local peaks of the silhouette above her head."""
-    profile = top_profile(image)
+    """Ahoge tip and ear tips: local peaks of her main silhouette above her head."""
+    alpha = np.asarray(image)[..., 3] > 96
+    width, height = image.size
     (lx, ly), (rx, ry) = eyes
+    mx, my = int((lx + rx) / 2), int((ly + ry) / 2)
+    start = next(((my + dy, mx + dx) for dy in range(-20, 21) for dx in range(-20, 21)
+                  if 0 <= my + dy < height and 0 <= mx + dx < width and alpha[my + dy, mx + dx]), None)
+    body = alpha
+    if start:
+        body = np.zeros_like(alpha)
+        body[start] = True
+        queue = deque([start])
+        while queue:
+            cy, cx = queue.popleft()
+            for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
+                if 0 <= ny < height and 0 <= nx < width and alpha[ny, nx] and not body[ny, nx]:
+                    body[ny, nx] = True
+                    queue.append((ny, nx))
+    profile = [int(np.nonzero(body[:, x])[0][0]) if body[:, x].any() else height for x in range(width)]
+    smooth_p = [sum(profile[max(0, x - 2):min(width, x + 3)]) / len(profile[max(0, x - 2):min(width, x + 3)]) for x in range(width)]
     mid = (lx + rx) / 2
-    gap = rx - lx
-    window = range(max(0, int(mid - gap * 0.75)), min(len(profile), int(mid + gap * 0.75)))
-    ahoge_x = min(window, key=lambda x: profile[x])
-    left = range(max(0, int(mid - gap * 2.1)), max(1, int(mid - gap * 0.75)))
-    right = range(min(len(profile) - 1, int(mid + gap * 0.75)), min(len(profile), int(mid + gap * 2.1)))
-    ear_l = min(left, key=lambda x: profile[x])
-    ear_r = min(right, key=lambda x: profile[x])
-    return {
-        'ahoge': [ahoge_x, profile[ahoge_x]],
-        'earL': [ear_l, profile[ear_l]],
-        'earR': [ear_r, profile[ear_r]],
-    }
+    gap = max(50.0, rx - lx)
+
+    def local_peaks(x_lo, x_hi, radius=10):
+        peaks = []
+        for x in range(max(2, x_lo), min(width - 2, x_hi)):
+            if profile[x] >= my:
+                continue
+            if smooth_p[x] <= min(smooth_p[max(0, x - radius):min(width, x + radius + 1)]) + 0.5:
+                if peaks and x - peaks[-1] <= radius:
+                    if profile[x] < profile[peaks[-1]]:
+                        peaks[-1] = x
+                else:
+                    peaks.append(x)
+        return peaks
+
+    a_lo, a_hi = max(0, int(mid - gap * 0.65)), min(width, int(mid + gap * 0.65))
+    ahoge_x = min(range(a_lo, a_hi), key=lambda x: profile[x])
+    l_lo = max(3, int(mid - gap * 2.15))
+    l_hi = max(l_lo + 1, min(int(mid - gap * 0.45), ahoge_x - int(gap * 0.35)))
+    r_lo = min(width - 4, max(int(mid + gap * 0.45), ahoge_x + int(gap * 0.35)))
+    r_hi = max(r_lo + 1, min(width - 3, int(mid + gap * 2.15)))
+    l_peaks = local_peaks(l_lo, l_hi)
+    r_peaks = local_peaks(r_lo, r_hi)
+    crown = {'ahoge': [ahoge_x, profile[ahoge_x]]}
+    if l_peaks:
+        ear_l = min(l_peaks, key=lambda x: profile[x])
+        crown['earL'] = [ear_l, profile[ear_l]]
+    if r_peaks:
+        ear_r = min(r_peaks, key=lambda x: profile[x])
+        crown['earR'] = [ear_r, profile[ear_r]]
+    return crown
 
 
 def fill_from_skin(patch, mask, passes=260):
@@ -514,16 +550,13 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     blink_dir, tail_dir, under_dir, cut_dir = OUT / 'blink', OUT / 'tail', OUT / 'under', OUT / 'cut'
     tails_only = '--tails-only' in sys.argv
-    previous = json.loads((OUT / 'rig.json').read_text(encoding='utf-8')) if tails_only else {}
+    previous = json.loads((OUT / 'rig.json').read_text(encoding='utf-8')) if (tails_only or '--only' in sys.argv) and (OUT / 'rig.json').exists() else {}
     only = sys.argv[sys.argv.index('--only') + 1].split(',') if '--only' in sys.argv else None
-    for folder in () if only else (tail_dir, under_dir, cut_dir) if tails_only else (blink_dir, tail_dir, under_dir, cut_dir):
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir()
     masks = {}
     art, donor = closed_eye_art()
     rig = dict(previous) if only else {}
     report = []
+    staged_blinks, staged_tails = {}, {}
     for path in sorted(POSES.glob('*.webp')):
         name = path.stem
         if only and name not in only:
@@ -539,31 +572,45 @@ def main():
             entry.update(find_crown(image, eyes))
             for key in ('ahoge', 'earL', 'earR'):
                 if key in manual:
-                    entry[key] = manual[key]
+                    if manual[key] is None:
+                        entry.pop(key, None)
+                    else:
+                        entry[key] = manual[key]
+        if 'boots' in manual:
+            entry['boots'] = manual['boots']
         if 'tail' in manual:
             entry['tail'] = manual['tail']
         if tails_only:
-            # Rebuilding masks must not re-estimate an already tuned face or ears.
-            if name in previous:
-                entry = {k: v for k, v in previous[name].items() if k not in ('tail', 'tailRect')}
-                if 'tail' in manual:
-                    entry['tail'] = manual['tail']
+            if 'blink' in previous.get(name, {}):
+                entry['blink'] = previous[name]['blink']
         elif eyes and not manual.get('noBlink'):
             patch, at = make_blink(image, eyes, art, donor)
-            patch.save(blink_dir / f'{name}.webp', 'WEBP', quality=90, method=6)
+            staged_blinks[name] = patch
             entry['blink'] = at
         if eyes and 'tail' in entry and not manual.get('noTail'):
             cut = make_tail(image, entry, manual)
             if cut:
                 tail_image, under_image, cut_image, origin, masks[name], pocket_pixels = cut
-                tail_image.save(tail_dir / f'{name}.webp', 'WEBP', quality=92, method=6, alpha_quality=100, exact=True)
-                under_image.save(under_dir / f'{name}.webp', 'WEBP', quality=80, method=6, alpha_quality=100, exact=True)
-                cut_image.save(cut_dir / f'{name}.webp', 'WEBP', lossless=True, method=6)
+                staged_tails[name] = (tail_image, under_image, cut_image)
                 entry['tailRect'] = [*origin, tail_image.width, tail_image.height]
+                if OVERRIDES.get('pinSeam'):
+                    entry['pinSeam'] = True
                 if pocket_pixels:
                     report.append(f'{name:18} white pocket removed: {pocket_pixels}px')
         rig[name] = entry
         report.append(f"{name:18} eyes={'auto' if eyes and not manual.get('eyes') else ('manual' if eyes else 'MISSING'):7} blink={'yes' if 'blink' in entry else 'no'} tail={'yes' if 'tail' in entry else 'no'}")
+    for folder in () if only else (tail_dir, under_dir, cut_dir) if tails_only else (blink_dir, tail_dir, under_dir, cut_dir):
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir()
+    for folder in (blink_dir, tail_dir, under_dir, cut_dir):
+        folder.mkdir(exist_ok=True)
+    for name, patch in staged_blinks.items():
+        patch.save(blink_dir / f'{name}.webp', 'WEBP', quality=90, method=6)
+    for name, (tail_image, under_image, cut_image) in staged_tails.items():
+        tail_image.save(tail_dir / f'{name}.webp', 'WEBP', quality=92, method=6, alpha_quality=100, exact=True)
+        under_image.save(under_dir / f'{name}.webp', 'WEBP', quality=80, method=6, alpha_quality=100, exact=True)
+        cut_image.save(cut_dir / f'{name}.webp', 'WEBP', lossless=True, method=6)
     for alias, target in OVERRIDES.get('aliases', {}).items():
         if target in rig:
             rig[alias] = {'alias': target}
