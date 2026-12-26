@@ -330,6 +330,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
 
   const viewW = () => window.innerWidth, viewH = () => window.innerHeight;
   function keepInBounds() {
+    if (dragging?.moved) return;
     if (docked) { x = docked === 'left' ? 0 : viewW(); y = clamp(y, spriteH * 0.3, Math.max(spriteH * 0.3, viewH() - spriteH * 0.3)); return; }
     const marginX = spriteW * 0.22, marginY = spriteH * 0.2;
     x = clamp(x, marginX, Math.max(marginX, viewW() - marginX));
@@ -1600,13 +1601,29 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
   }
 
-  let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0, justCrossedUntil = 0;
+  let lastClickAt = 0, shakeFlips = 0, shakeSign = 0, shakeClock = 0;
+  let justCrossedUntil = 0, crossedAt = -Infinity, crossedSettledAt = -Infinity;
+  const cancelDrag = () => {
+    if (!dragging) return;
+    const wasDrag = dragging.moved, wasMouse = dragging.pointerType === 'mouse';
+    dragging = null;
+    if (wasMouse) desk?.setDragging?.(false);
+    if (wasDrag) {
+      animator.clearOverride('dragged');
+      shakeFlips = 0;
+      shakeSign = 0;
+      shakeClock = 0;
+    }
+    syncDesktop();
+  };
   listen(hit, 'pointerdown', event => {
     if (event.button !== 0) return;
     event.preventDefault();
     hit.setPointerCapture(event.pointerId);
     clearTimeout(hoverTimer);
     justCrossedUntil = 0;
+    crossedAt = -Infinity;
+    crossedSettledAt = -Infinity;
     dragging = { id: event.pointerId, pointerType: event.pointerType || 'mouse', startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
     closeBubble();
     hideHud();
@@ -1614,6 +1631,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
   });
   listen(hit, 'pointermove', event => {
     if (!dragging || event.pointerId !== dragging.id) return;
+    if (dragging.pointerType === 'mouse' && event.buttons !== undefined && (event.buttons & 1) === 0) {
+      cancelDrag();
+      return;
+    }
     if (!dragging.moved && Math.hypot(event.clientX - dragging.startX, event.clientY - dragging.startY) > 4) {
       dragging.moved = true;
       if (docked) {
@@ -1625,6 +1646,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
       animator.override('dragged', 1e9);
       if (dragging.pointerType === 'mouse') desk?.setDragging?.(true);
       send({ type: 'touch', kind: 'grab' });
+    }
+    // Right after crossing displays, queued pointermoves may still carry coordinates relative to
+    // the old monitor's window origin until Chromium syncs the new bounds; onCursor covers the gap.
+    if (desk && dragging.pointerType === 'mouse' && ((Number.isFinite(event.timeStamp) && event.timeStamp < crossedAt) || performance.now() < crossedSettledAt)) {
+      return;
     }
     dragging.px = event.clientX;
     dragging.py = event.clientY;
@@ -1648,6 +1674,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
         animator.override('surprised', 700);
       }
       shakeFlips = 0;
+      shakeSign = 0;
+      shakeClock = 0;
     } else if (now - heldAt < 400) {
       const isDouble = now - lastClickAt < 320;
       lastClickAt = now;
@@ -1661,7 +1689,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
     syncDesktop();
   };
   listen(hit, 'pointerup', endDrag);
-  listen(hit, 'pointercancel', endDrag);
+  listen(window, 'pointerup', endDrag, { capture: true });
+  listen(hit, 'pointercancel', event => { if (dragging && (event.pointerId === undefined || event.pointerId === dragging.id)) cancelDrag(); });
+  listen(window, 'pointercancel', event => { if (dragging && (event.pointerId === undefined || event.pointerId === dragging.id)) cancelDrag(); }, { capture: true });
+  listen(hit, 'lostpointercapture', event => {
+    if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
+    if (desk && dragging.pointerType === 'mouse' && performance.now() < crossedSettledAt) return;
+    cancelDrag();
+  });
   listen(hit, 'contextmenu', event => { event.preventDefault(); openMenu(event.clientX, event.clientY); });
   listen(hit, 'wheel', event => {
     if (!event.ctrlKey) return;
@@ -1695,6 +1730,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
 
   let pointerX = -1e4, pointerY = -1e4, hasPointer = false;
   listen(window, 'pointermove', event => {
+    if (dragging && dragging.pointerType === 'mouse' && (event.pointerId === undefined || event.pointerId === dragging.id) && event.buttons !== undefined && (event.buttons & 1) === 0) {
+      cancelDrag();
+    }
     pointerX = event.clientX;
     pointerY = event.clientY;
     hasPointer = true;
@@ -1723,27 +1761,34 @@ HAGEMI.boot = async function boot(send, options = {}) {
   desk?.onDisplay((id, local) => {
     send({ type: 'settings', patch: { desktopDisplay: id } });
     if (!local || !Number.isFinite(local.x) || !Number.isFinite(local.y)) return;
+    const now = performance.now();
     const w = Math.max(1, local.width || viewW()), h = Math.max(1, local.height || viewH());
     const mx = spriteW * 0.28, my = spriteH * 0.22;
     x = clamp(local.x, mx, Math.max(mx, w - mx));
     y = clamp(local.y, my, Math.max(my, h - my));
     vx = vy = 0;
     shakeFlips = 0;
+    shakeSign = 0;
+    shakeClock = 0;
     docked = null;
     anchor = { x: x / w, y: y / h };
-    justCrossedUntil = performance.now() + 600;
+    // Force the frame loop to persist her new normalized spot once she settles, even if (x, y)
+    // matches her old pixel coordinates from a differently sized monitor.
+    savedAt = { x: -1, y: -1 };
+    saveTimer = 0;
+    crossedAt = now;
+    crossedSettledAt = now + 180;
+    justCrossedUntil = now + 600;
     if (dragging && dragging.pointerType === 'mouse') {
-      dragging.px = local.x;
-      dragging.py = local.y;
+      dragging.px = clamp(local.x, 0, w);
+      dragging.py = clamp(local.y, 0, h);
       dragging.offsetX = 0;
       dragging.offsetY = 0;
-    } else if (!dragging) {
-      savePosition();
     }
   });
   // Only the time of the keystroke is ever used; the key itself is never read.
   listen(window, 'keydown', () => { lastKeyAt = performance.now(); }, { passive: true, capture: true });
-  listen(window, 'resize', () => { applySize(); settle(); if (chatOpen()) placeChat(); }, { passive: true });
+  listen(window, 'resize', () => { applySize(); if (!dragging?.moved) settle(); if (chatOpen()) placeChat(); }, { passive: true });
 
   // Tell the sidecar when nobody is looking, so she does not spend tokens on an empty room.
   // In the side pane she is a frame of the app and cannot see focus or typing anywhere else, so

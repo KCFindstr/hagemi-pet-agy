@@ -4,6 +4,11 @@
 export const CROSS_DWELL_MS = 320;
 export const CROSS_COOLDOWN_MS = 500;
 
+const inside = (bounds, point) =>
+  !!bounds &&
+  point.x >= bounds.x && point.x < bounds.x + bounds.width &&
+  point.y >= bounds.y && point.y < bounds.y + bounds.height;
+
 export function createCrossDisplayTracker({ dwellMs = CROSS_DWELL_MS, cooldownMs = CROSS_COOLDOWN_MS } = {}) {
   let dragging = false;
   let candidate = null;
@@ -30,11 +35,14 @@ export function createCrossDisplayTracker({ dwellMs = CROSS_DWELL_MS, cooldownMs
         candidate = null;
         return null;
       }
-      const target = displays.find(d =>
-        d.id !== currentId &&
-        point.x >= d.bounds.x && point.x < d.bounds.x + d.bounds.width &&
-        point.y >= d.bounds.y && point.y < d.bounds.y + d.bounds.height
-      );
+      // Mixed-DPI layouts can overlap slightly at a shared edge: stay on the current display
+      // until the cursor actually leaves its bounds, so she never ping-pongs across the seam.
+      const current = displays.find(d => d.id === currentId);
+      if (current && inside(current.bounds, point)) {
+        candidate = null;
+        return null;
+      }
+      const target = displays.find(d => d.id !== currentId && inside(d.bounds, point));
       if (!target) {
         candidate = null;
         return null;

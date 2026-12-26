@@ -110,13 +110,17 @@ function create() {
   win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault(); });
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   // The sidecar may still be starting, or restarting after an update.
-  win.webContents.on('did-fail-load', (_event, code) => { if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
-  win.webContents.on('render-process-gone', () => setTimeout(() => alive() && win.loadURL(PAGE), 1000));
-  // A fresh page tells again whether she is hiding.
-  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => {
-    if (!isMainFrame) return;
+  const resetPageState = () => {
     crossDisplay.reset();
+    if (interactive) { interactive = false; if (alive()) win.setIgnoreMouseEvents(true); }
+    if (focused) { focused = false; if (alive()) { win.blur(); win.setFocusable(false); } }
     if (petHidden) { petHidden = false; buildTray(); }
+  };
+  win.webContents.on('did-fail-load', (_event, code) => { if (code !== -3) setTimeout(() => alive() && win.loadURL(PAGE), 2000); });
+  win.webContents.on('render-process-gone', () => { resetPageState(); setTimeout(() => alive() && win.loadURL(PAGE), 1000); });
+  // A fresh page tells again whether she is hiding or catching the mouse.
+  win.webContents.on('did-start-navigation', (_event, _url, _inPage, isMainFrame) => {
+    if (isMainFrame) resetPageState();
   });
   win.once('ready-to-show', () => { if (shown) win.showInactive(); });
   win.loadURL(PAGE);
@@ -128,7 +132,7 @@ function create() {
 let lastPoint = { x: NaN, y: NaN }, lastSentAt = 0;
 function pollCursor() {
   if (!alive() || !shown) return;
-  const point = screen.getCursorScreenPoint(), now = Date.now();
+  const point = screen.getCursorScreenPoint(), now = performance.now();
   if (crossDisplay.isDragging()) {
     const displays = screen.getAllDisplays();
     const target = crossDisplay.check({ point, currentId: display(displays).id, displays, now });
