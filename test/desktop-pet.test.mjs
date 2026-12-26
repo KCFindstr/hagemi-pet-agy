@@ -285,6 +285,28 @@ test('cross-display drag switches only after dwelling in another display and res
   // Releasing drag clears pending dwell.
   assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3300 }), null);
   tracker.setDragging(false);
+  assert.equal(tracker.isDragging(), false);
   tracker.setDragging(true);
+  assert.equal(tracker.isDragging(), true);
   assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 3650 }), null);
+});
+
+test('cross-display drag clears cooldown on release so a fresh drag switches after normal dwell', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const tracker = createCrossDisplayTracker({ dwellMs: 320, cooldownMs: 500 });
+
+  // Switch from display 1 to display 2 at t=1320 (starts 500ms cooldown until t=1820).
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1000 }), null);
+  assert.equal(tracker.check({ point: { x: 1950, y: 400 }, currentId: 1, displays, now: 1320 })?.id, 2);
+
+  // Release and start a brand new drag back toward display 1 during the old cooldown window.
+  tracker.setDragging(false);
+  tracker.setDragging(true);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1370 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1689 }), null);
+  assert.equal(tracker.check({ point: { x: 1890, y: 400 }, currentId: 2, displays, now: 1690 })?.id, 1);
 });

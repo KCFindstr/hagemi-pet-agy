@@ -1606,7 +1606,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
     event.preventDefault();
     hit.setPointerCapture(event.pointerId);
     clearTimeout(hoverTimer);
-    dragging = { id: event.pointerId, startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
+    justCrossedUntil = 0;
+    dragging = { id: event.pointerId, pointerType: event.pointerType || 'mouse', startX: event.clientX, startY: event.clientY, offsetX: event.clientX - x, offsetY: event.clientY - y, moved: false, at: performance.now(), px: event.clientX, py: event.clientY };
     closeBubble();
     hideHud();
     syncDesktop();
@@ -1622,7 +1623,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         docked = null;
       }
       animator.override('dragged', 1e9);
-      desk?.setDragging?.(true);
+      if (dragging.pointerType === 'mouse') desk?.setDragging?.(true);
       send({ type: 'touch', kind: 'grab' });
     }
     dragging.px = event.clientX;
@@ -1630,9 +1631,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
   });
   const endDrag = event => {
     if (!dragging || (event.pointerId !== undefined && event.pointerId !== dragging.id)) return;
-    const now = performance.now(), wasDrag = dragging.moved, heldAt = dragging.at, startY = dragging.startY;
+    const now = performance.now(), wasDrag = dragging.moved, wasMouse = dragging.pointerType === 'mouse', heldAt = dragging.at, startY = dragging.startY;
     dragging = null;
-    desk?.setDragging?.(false);
+    if (wasMouse) desk?.setDragging?.(false);
     if (wasDrag) {
       animator.clearOverride('dragged');
       if (shakeFlips >= 4) {
@@ -1704,7 +1705,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (point.x !== pointerX || point.y !== pointerY) lastPointerAt = performance.now();
     pointerX = point.x;
     pointerY = point.y;
-    if (dragging && dragging.moved) {
+    if (dragging && dragging.moved && dragging.pointerType === 'mouse') {
       dragging.px = point.x;
       dragging.py = point.y;
     }
@@ -1729,12 +1730,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
     docked = null;
     anchor = { x: x / w, y: y / h };
     justCrossedUntil = performance.now() + 600;
-    if (dragging) {
+    if (dragging && dragging.pointerType === 'mouse') {
       dragging.px = local.x;
       dragging.py = local.y;
       dragging.offsetX = 0;
       dragging.offsetY = 0;
-    } else {
+    } else if (!dragging) {
       savePosition();
     }
   });

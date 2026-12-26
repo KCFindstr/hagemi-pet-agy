@@ -10,9 +10,15 @@ export function createCrossDisplayTracker({ dwellMs = CROSS_DWELL_MS, cooldownMs
   let cooldownUntil = 0;
 
   return {
+    isDragging() {
+      return dragging;
+    },
     setDragging(value) {
       dragging = !!value;
-      if (!dragging) candidate = null;
+      if (!dragging) {
+        candidate = null;
+        cooldownUntil = 0;
+      }
     },
     reset() {
       dragging = false;

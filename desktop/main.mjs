@@ -46,7 +46,7 @@ let petHidden = false;
 let displayId = Number(process.env.HAGEMI_DESKTOP_DISPLAY) || null;
 let labels = { show: 'Show Hagemi', hide: 'Hide Hagemi', chat: 'Chat with Hagemi…', settings: 'Settings…', display: 'Move to display', pause: 'Back to the side pane', shortcut: 'Show or hide' };
 
-const display = () => screen.getAllDisplays().find(d => d.id === displayId) || screen.getPrimaryDisplay();
+const display = (displays = screen.getAllDisplays()) => displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
 const alive = () => win && !win.isDestroyed();
 const fromPage = event => alive() && event.sender === win.webContents;
 const command = name => { if (alive()) win.webContents.send('hagemi:command', name); };
@@ -129,8 +129,11 @@ let lastPoint = { x: NaN, y: NaN }, lastSentAt = 0;
 function pollCursor() {
   if (!alive() || !shown) return;
   const point = screen.getCursorScreenPoint(), now = Date.now();
-  const target = crossDisplay.check({ point, currentId: display().id, displays: screen.getAllDisplays(), now });
-  if (target) moveTo(target.id, point);
+  if (crossDisplay.isDragging()) {
+    const displays = screen.getAllDisplays();
+    const target = crossDisplay.check({ point, currentId: display(displays).id, displays, now });
+    if (target) moveTo(target.id, point);
+  }
   const bounds = win.getBounds();
   if (point.x === lastPoint.x && point.y === lastPoint.y && now - lastSentAt < 1000) return;
   lastPoint = point;
