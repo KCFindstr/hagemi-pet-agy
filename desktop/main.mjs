@@ -8,6 +8,7 @@ import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, nat
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopBounds } from './bounds.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.HAGEMI_PANEL_PORT);
@@ -51,12 +52,12 @@ const command = name => { if (alive()) win.webContents.send('hagemi:command', na
 
 function fit() {
   if (!alive()) return;
-  const { workArea } = display();
+  const bounds = desktopBounds(display());
   // Windows may refuse to resize a fixed-size window between displays of different scale; it
   // takes the new bounds once resizing is allowed, and sometimes only on the second try.
   win.setResizable(true);
-  win.setBounds(workArea);
-  win.setBounds(workArea);
+  win.setBounds(bounds);
+  win.setBounds(bounds);
   win.setResizable(false);
 }
 
@@ -77,9 +78,8 @@ function toggle() {
 }
 
 function create() {
-  const { workArea } = display();
   win = new BrowserWindow({
-    ...workArea,
+    ...desktopBounds(display()),
     title: 'Hagemi', frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false, thickFrame: false,
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false,
