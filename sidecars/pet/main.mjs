@@ -696,9 +696,10 @@ function changeSettings(change) {
   if (providerChanged || modelsChanged || customChanged || before.ai.enabled !== after.ai.enabled) brain.resetBackoff();
   const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
+  const animaleseChanged = JSON.stringify(before.animalese) !== JSON.stringify(after.animalese);
   if (after.eyeCareMin !== before.eyeCareMin) lastEyeCareAt = Date.now();
   const hudChanged = JSON.stringify(before.hud) !== JSON.stringify(after.hud);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || hudChanged || balanceChanged) {
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || hudChanged || balanceChanged || animaleseChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

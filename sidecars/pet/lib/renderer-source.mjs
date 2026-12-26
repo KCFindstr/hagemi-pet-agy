@@ -17,13 +17,15 @@ export function rendererSource({ standalone = false, embedded = false, desktop =
   const rigData = readFileSync(join(ART_DIR, 'rig.json'), 'utf8');
   const winterRigData = readFileSync(join(ART_DIR, 'winter', 'rig.json'), 'utf8');
   const body = FILES.map(file => readFileSync(join(RENDERER, file), 'utf8')).join('\n');
-  const version = createHash('sha256').update(body + rigData + winterRigData).digest('hex').slice(0, 16);
+  const animaleseBody = ['animalese-dict.js', 'animalese.js'].map(file => readFileSync(join(RENDERER, file), 'utf8')).join('\n');
+  const version = createHash('sha256').update(body + animaleseBody + rigData + winterRigData).digest('hex').slice(0, 16);
   // Runs in an isolated world, so these names never touch the app's own globals.
   const source = `(async () => {
     'use strict';
     ${embedded ? '' : 'if (window !== window.top) return;'}
     if (window.__hagemiPet) { window.__hagemiPet.dispose(); window.__hagemiPet = null; }
     const HAGEMI = { rigData: ${rigData}, outfits: { winter: ${winterRigData} } };
+${animaleseBody}
 ${body}
     const send = message => { try { window.${BINDING}(JSON.stringify(message)); } catch {} };
     window.__hagemiPet = await HAGEMI.boot(send, { standalone: ${standalone}, embedded: ${embedded}, desktop: ${desktop} });

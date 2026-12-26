@@ -164,6 +164,38 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
   const decode = blob => createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
 
+  const animalesePlayer = HAGEMI.animalese?.createAnimalesePlayer?.(window) || null;
+  listen(window, 'pointerdown', () => animalesePlayer?.unlock(), { passive: true, capture: true });
+  listen(window, 'keydown', () => animalesePlayer?.unlock(), { passive: true, capture: true });
+  listen(bubble, 'click', () => animalesePlayer?.stop());
+  const animaleseChatObserver = typeof MutationObserver === 'function'
+    ? new MutationObserver(() => { if (!chat.classList.contains('show')) animalesePlayer?.stop(); })
+    : null;
+  animaleseChatObserver?.observe(chat, { attributes: true, attributeFilter: ['class'] });
+  abort.signal.addEventListener('abort', () => {
+    animaleseChatObserver?.disconnect();
+    animalesePlayer?.dispose();
+  });
+  function canSpeakAnimalese() {
+    const cfg = settings.animalese || HAGEMI.animalese?.DEFAULT_SETTINGS;
+    if (!animalesePlayer || cfg?.enabled === false) return false;
+    if (!(Number(cfg?.volume ?? 75) > 0)) return false;
+    if (document.hidden || stage.style.display === 'none') return false;
+    if (home === 'pane' && window.__hagemiPaneVisible === false) return false;
+    return true;
+  }
+  function speakAnimalese(text, mood) {
+    if (!text || !canSpeakAnimalese()) return;
+    const cfg = settings.animalese || HAGEMI.animalese?.DEFAULT_SETTINGS || {};
+    animalesePlayer.speak(text, { ...cfg, mood });
+  }
+  function previewAnimalese(override = {}) {
+    if (!animalesePlayer) return;
+    animalesePlayer.unlock();
+    const cfg = { ...(settings.animalese || HAGEMI.animalese?.DEFAULT_SETTINGS || {}), ...override };
+    animalesePlayer.speak(t('animalese_sample', 'Nya! Big cat, can you hear my Animalese voice?'), { ...cfg, mood: 'happy' });
+  }
+
   async function ensurePose(name) {
     const { cacheKey, artPrefix, artName, info } = resolvePose(name);
     if (poses.has(cacheKey)) return poses.get(cacheKey);
@@ -373,6 +405,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     bubble.style.setProperty('--tail-x', `${clamp(headX - left, 18, width - 18)}px`);
   }
   function startSpeech(item) {
+    speakAnimalese(item.text, item.mood);
     const cjk = /[㐀-鿿぀-ヿ]/.test(item.text);
     speech = { ...item, chars: Array.from(item.text), shown: 0, clock: 0, step: cjk ? 0.042 : 0.019, finished: 0, hold: item.ms || clamp(1900 + item.text.length * (cjk ? 110 : 48), 2900, 9500) };
     bubbleText.textContent = '';
@@ -1144,6 +1177,22 @@ HAGEMI.boot = async function boot(send, options = {}) {
       const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
       panel.style.transform = `translate3d(${clamp(left, 8, viewW() - width - 8)}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
     }
+    into = tabButtons.pet.pane;
+    HAGEMI.animalese?.renderSettings?.(tabButtons.pet.pane, {
+      settings: s,
+      ui,
+      section,
+      field,
+      check,
+      select,
+      createSliderBlock,
+      setRangeFill,
+      make,
+      clamp,
+      patch: next => patch({ animalese: { ...(settings.animalese || HAGEMI.animalese.DEFAULT_SETTINGS), ...next } }),
+      preview: previewAnimalese,
+      stop: () => animalesePlayer?.stop(),
+    });
     send({ type: 'panelOpened' });
     syncDesktop();
   }
@@ -1469,6 +1518,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         animator.play('shiver');
       }
     }
+    if (!chatState.busy && wasBusy && chatOpen() && chatState.messages.at(-1)?.role === 'model') speakAnimalese(chatState.messages.at(-1).text, chatState.messages.at(-1).mood);
     renderChat();
   }
   function receiveRemarks(list) {

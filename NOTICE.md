@@ -55,3 +55,11 @@ AI-girl rivalries seen in Bilibili videos). All dialogue here was written for th
 Gemini, Google and Antigravity are trademarks of Google LLC. Claude is a trademark of Anthropic. GPT and ChatGPT are
 trademarks of OpenAI. DeepSeek is a trademark of its owner. This is an unofficial fan project, not affiliated with or
 endorsed by any of them.
+
+## Animalese speech engine & phonetic dictionary
+
+Animalese speech synthesis is adapted from [mori-animalese](https://github.com/Gemini500/mori-animalese) (MIT License).
+
+
+The Chinese character-to-Pinyin table in `sidecars/pet/renderer/animalese-dict.js` is derived from
+[mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (`kMandarin_8105.txt`), MIT License.

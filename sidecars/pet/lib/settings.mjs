@@ -68,6 +68,13 @@ export const DEFAULTS = Object.freeze({
     onlyWhenFocused: true,
     personaExtra: '',
   }),
+  animalese: Object.freeze({
+    enabled: true,
+    preset: 'peppy',
+    volume: 75,
+    speed: 60,
+    pitch: 95,
+  }),
 });
 
 const oneOf = (value, options, fallback) => (options.includes(value) ? value : fallback);
@@ -221,6 +228,13 @@ export function sanitize(input = {}, base = DEFAULTS) {
       contextLevel: oneOf(ai.contextLevel, ['minimal', 'titles', 'snippets'], base.ai.contextLevel),
       onlyWhenFocused: bool(ai.onlyWhenFocused, base.ai.onlyWhenFocused),
       personaExtra: typeof ai.personaExtra === 'string' ? ai.personaExtra.slice(0, 600) : base.ai.personaExtra,
+    },
+    animalese: {
+      enabled: bool(input.animalese?.enabled, base.animalese.enabled),
+      preset: oneOf(input.animalese?.preset, ['hagemi', 'peppy', 'normal', 'lazy', 'cranky'], base.animalese.preset),
+      volume: Math.round(number(input.animalese?.volume, 0, 100, base.animalese.volume)),
+      speed: Math.round(number(input.animalese?.speed, 60, 160, base.animalese.speed)),
+      pitch: Math.round(number(input.animalese?.pitch, 70, 140, base.animalese.pitch)),
     },
   };
 }
