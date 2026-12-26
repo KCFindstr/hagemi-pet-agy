@@ -1123,6 +1123,11 @@
       "noTail": true
     },
     "surprised": {
+      "boots": [
+        260,
+        112,
+        136
+      ],
       "tail": [
         [
           375,
