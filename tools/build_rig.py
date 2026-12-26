@@ -550,11 +550,12 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     blink_dir, tail_dir, under_dir, cut_dir = OUT / 'blink', OUT / 'tail', OUT / 'under', OUT / 'cut'
     tails_only = '--tails-only' in sys.argv
-    previous = json.loads((OUT / 'rig.json').read_text(encoding='utf-8')) if (tails_only or '--only' in sys.argv) and (OUT / 'rig.json').exists() else {}
+    landmarks_only = '--landmarks-only' in sys.argv
+    previous = json.loads((OUT / 'rig.json').read_text(encoding='utf-8')) if (tails_only or landmarks_only or '--only' in sys.argv) and (OUT / 'rig.json').exists() else {}
     only = sys.argv[sys.argv.index('--only') + 1].split(',') if '--only' in sys.argv else None
     masks = {}
-    art, donor = closed_eye_art()
-    rig = dict(previous) if only else {}
+    art, donor = (None, None) if landmarks_only else closed_eye_art()
+    rig = dict(previous) if (only or landmarks_only) else {}
     report = []
     staged_blinks, staged_tails = {}, {}
     for path in sorted(POSES.glob('*.webp')):
@@ -563,6 +564,24 @@ def main():
             continue
         image = Image.open(path).convert('RGBA')
         manual = OVERRIDES['poses'].get(name, {})
+        if landmarks_only and name in previous:
+            entry = dict(previous[name])
+            eyes = tuple(tuple(e) for e in entry['eyes']) if 'eyes' in entry else find_eyes(image)
+            if eyes:
+                for key in ('ahoge', 'earL', 'earR'):
+                    entry.pop(key, None)
+                entry.update(find_crown(image, eyes))
+                for key in ('ahoge', 'earL', 'earR'):
+                    if key in manual:
+                        if manual[key] is None:
+                            entry.pop(key, None)
+                        else:
+                            entry[key] = manual[key]
+            if 'boots' in manual:
+                entry['boots'] = manual['boots']
+            rig[name] = entry
+            report.append(f"{name:18} crown updated")
+            continue
         eyes = find_eyes(image)
         if manual.get('eyes'):
             eyes = tuple(tuple(e) for e in manual['eyes'])
@@ -599,7 +618,7 @@ def main():
                     report.append(f'{name:18} white pocket removed: {pocket_pixels}px')
         rig[name] = entry
         report.append(f"{name:18} eyes={'auto' if eyes and not manual.get('eyes') else ('manual' if eyes else 'MISSING'):7} blink={'yes' if 'blink' in entry else 'no'} tail={'yes' if 'tail' in entry else 'no'}")
-    for folder in () if only else (tail_dir, under_dir, cut_dir) if tails_only else (blink_dir, tail_dir, under_dir, cut_dir):
+    for folder in () if (only or landmarks_only) else (tail_dir, under_dir, cut_dir) if tails_only else (blink_dir, tail_dir, under_dir, cut_dir):
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir()

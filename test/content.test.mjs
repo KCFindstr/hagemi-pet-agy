@@ -195,6 +195,19 @@ test('nearly every pose has a separate tail, so swishing it leaves the hair alon
 test('layer files match the rig exactly, with nothing left over', () => {
   const expected = Object.entries(rig).filter(([, entry]) => entry.tailRect).map(([pose]) => `${pose}.webp`).sort();
   for (const layer of ['tail', 'under', 'cut']) assert.deepEqual(readdirSync(join(ART, layer)).sort(), expected, layer);
+  for (const [pose, entry] of Object.entries(rig)) {
+    const { size, eyes, ahoge, earL, earR } = entry;
+    assert.ok(size[0] > 100 && size[1] === 640, `default/${pose} size`);
+    assert.ok(eyes, `default/${pose} eyes`);
+    const gap = Math.hypot(eyes[1][0] - eyes[0][0], eyes[1][1] - eyes[0][1]);
+    assert.ok(eyes[0][0] < eyes[1][0] && gap >= 55, `default/${pose} eye span`);
+    assert.ok(ahoge && ahoge[1] < Math.min(eyes[0][1], eyes[1][1]) - 80, `default/${pose} ahoge`);
+    assert.ok(earL && ahoge[0] - earL[0] >= gap * 0.45, `default/${pose} earL separation (${earL} vs ${ahoge})`);
+    assert.ok(earR && earR[0] - ahoge[0] >= gap * 0.45, `default/${pose} earR separation (${earR} vs ${ahoge})`);
+    for (const point of [...eyes, ahoge, earL, earR]) {
+      assert.ok(point[0] >= 0 && point[0] <= size[0] && point[1] >= 0 && point[1] <= size[1], `default/${pose} point ${point}`);
+    }
+  }
 });
 
 test('art requests cannot walk out of the art folder', () => {
