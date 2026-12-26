@@ -213,6 +213,35 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     return { vao, uvBuffer, indexBuffer, positionBuffer, count: indices.length, rest, pos: new Float32Array(n * 2), n, along, root: [rest[start * 2], rest[start * 2 + 1]], texture: makeTexture(bitmap) };
   }
 
+  // A cropped root can span the full width of a tassel. Bind the root attachment cut to the
+  // body triangle beneath it, fading out along the mesh so incidental hair or floor contacts
+  // further out on the tuft never freeze or shear the tail tip.
+  function bindSeam(tail, under, rect, used, cols) {
+    const { grid, w, step } = alphaGrid(under);
+    const seam = [];
+    for (let i = 0; i < grid.length; i++) {
+      if (grid[i] > 32) seam.push([rect[0] + (i % w + 0.5) * step, rect[1] + (Math.floor(i / w) + 0.5) * step]);
+    }
+    const pins = [];
+    for (let i = 0; i < tail.n; i++) {
+      const rootFade = 1 - smooth(0.24, 0.46, tail.along[i]);
+      if (!rootFade) continue;
+      const x = tail.rest[i * 2], y = tail.rest[i * 2 + 1];
+      let d2 = Infinity;
+      for (const [sx, sy] of seam) d2 = Math.min(d2, (x - sx) ** 2 + (y - sy) ** 2);
+      const weight = (1 - smooth(4, 22, Math.sqrt(d2))) * rootFade;
+      if (!weight) continue;
+      const col = Math.floor(x / CELL), row = Math.floor(y / CELL);
+      const u = x / CELL - col, v = y / CELL - row, k = row * cols + col;
+      const first = u + v <= 1;
+      const a = used[first ? k : k + cols + 1], b = used[k + 1], c = used[k + cols];
+      if (!(a >= 0 && b >= 0 && c >= 0)) continue;
+      pins.push({ i: i * 2, a: a * 2, b: b * 2, c: c * 2, weight,
+        wa: Math.abs(1 - u - v), wb: first ? u : 1 - v, wc: first ? v : 1 - u });
+    }
+    return pins;
+  }
+
   function buildPose(name, bitmap, blinkBitmap, tailBitmap, underBitmap, cutBitmap, info) {
     const width = bitmap.width, height = bitmap.height, offsetX = offsetFor(name, info), alpha = alphaGrid(bitmap);
     const cols = Math.ceil(width / CELL) + 1, rows = Math.ceil(height / CELL) + 1;
@@ -272,6 +301,9 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     const L = landmarksFor(info, width, height);
     const W = bindWeights(rest, n, L);
     const tail = tailBitmap && info.tail ? makeTailLayer(tailBitmap, info, info.tail[0]) : null;
+    if (tail && underBitmap && info.pinSeam) {
+      tail.pins = bindSeam(tail, underBitmap, info.tailRect, used, cols);
+    }
     return { name, width, height, offsetX, alpha, clipPath: HAGEMI.silhouette(alpha, offsetX), rest, pos: new Float32Array(n * 2), n, positionBuffer, body, blink, tail, texture: bodyTexture(bitmap, tail && cutBitmap, underBitmap, info.tailRect), L, W };
   }
 
@@ -283,7 +315,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     const ux = (eyes[1][0] - eyes[0][0]) / gap, uy = (eyes[1][1] - eyes[0][1]) / gap;
     const neck = [mx - uy * gap * 0.78, my + ux * gap * 0.78];
     const crown = [mx + uy * gap * 0.5, my - ux * gap * 0.5];
-    return { mx, my, gap, neck, crown, earL: info.earL, earR: info.earR, ahoge: info.ahoge, tail: info.tail || null };
+    return { mx, my, gap, neck, crown, earL: info.earL, earR: info.earR, ahoge: info.ahoge, tail: info.tail || null, boots: info.boots || null };
   }
 
   function bindWeights(rest, n, L) {
@@ -301,8 +333,9 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     };
     for (let i = 0; i < n; i++) {
       const x = rest[i * 2], y = rest[i * 2 + 1];
-      W.head[i] = 1 - smooth(neck[1] - 22, neck[1] + 23 + 0.22 * Math.abs(x - neck[0]), y);
-      W.face[i] = gauss(x, y, mx, my + gap * 0.1, gap, gap * 0.66);
+      const collar = Math.max(0, Math.abs(x - neck[0]) - gap * 0.55);
+      W.head[i] = 1 - smooth(neck[1] - 28, neck[1] + 2 + 0.2 * collar, y);
+      W.face[i] = gauss(x, y, mx, my + gap * 0.06, gap * 0.92, gap * 0.5);
       W.back[i] = smooth(gap * 1.25, gap * 1.95, Math.hypot(x - crown[0], y - crown[1])) * smooth(neck[1] + 8, neck[1] - 85, y);
       if (L.earL) W.earL[i] = axis(x, y, L.earPivotL[0], L.earPivotL[1], L.earL[0], L.earL[1], -0.1, 0.55, gap * 0.48);
       if (L.earR) W.earR[i] = axis(x, y, L.earPivotR[0], L.earPivotR[1], L.earR[0], L.earR[1], -0.1, 0.55, gap * 0.48);
@@ -311,9 +344,17 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       W.hairL[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx - gap * 0.42, mx - gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
       W.hairR[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx + gap * 0.42, mx + gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
       W.skirt[i] = smooth(430, 515, y) * smooth(575, 530, y);
-      const legs = smooth(505, 600, y);
-      W.legL[i] = x < mx ? legs : 0;
-      W.legR[i] = x >= mx ? legs : 0;
+      if (L.boots) {
+        const [bootMid, inner, outer] = L.boots, dx = x - bootMid;
+        const legs = smooth(510, 598, y) * smooth(outer, inner, Math.abs(dx));
+        const right = smooth(-13, 13, dx);
+        W.legL[i] = legs * (1 - right);
+        W.legR[i] = legs * right;
+      } else {
+        const legs = smooth(505, 600, y);
+        W.legL[i] = x < mx ? legs : 0;
+        W.legR[i] = x >= mx ? legs : 0;
+      }
       W.chest[i] = gauss(x, y, mx, neck[1] + 65, gap * 0.8, gap * 0.52);
       W.spine[i] = smooth(495, 360, y);
     }
@@ -329,6 +370,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
 
   function deform(pose, P, t) {
     const { rest, pos, n, W, L, height, offsetX } = pose, q = { x: 0, y: 0 };
+    const kick = P.kick * Math.sin(t * 5.5);
     const liftFar = P.hairLift * 15, spreadFar = P.hairLift * 9, { neck, mx } = L;
     for (let i = 0; i < n; i++) {
       q.x = rest[i * 2]; q.y = rest[i * 2 + 1];
@@ -345,8 +387,14 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       if (W.earR[i]) rotateAround(q, L.earPivotR[0], L.earPivotR[1], P.earR * W.earR[i]);
       if (W.ahoge[i]) rotateAround(q, L.ahogeRoot[0], L.ahogeRoot[1], P.ahoge * W.ahoge[i]);
       if (W.skirt[i]) { q.x += W.skirt[i] * P.skirt; q.y -= W.skirt[i] * P.hairLift * 3; }
-      if (W.legL[i]) q.x += W.legL[i] * P.kick * Math.sin(t * 5.5);
-      if (W.legR[i]) q.x += W.legR[i] * P.kick * Math.sin(t * 5.5 + Math.PI);
+      const left = W.legL[i], right = W.legR[i];
+      if (left || right) {
+        if (L.boots) {
+          // Bend below the hem, then carry each boot as a unit along a short arc.
+          q.x += (left + right) * P.legSwing + (right * P.stepR - left * P.stepL) * 8;
+          q.y -= (left * P.stepL ** 2 + right * P.stepR ** 2) * 14;
+        } else q.x += (left - right) * kick;
+      }
       if (W.chest[i]) q.y -= W.chest[i] * P.breath;
       // Head turn parallax: features slide one way, the far hair the other.
       if (W.face[i]) { q.x += W.face[i] * P.lookX * 6; q.y += W.face[i] * P.lookY * 4; }
@@ -379,6 +427,15 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
       q.y = height + (q.y - height) * (1 + P.squash);
       pos[i * 2] = q.x + offsetX;
       pos[i * 2 + 1] = q.y;
+    }
+    if (tail.pins) {
+      const body = pose.pos;
+      for (const { i, a, b, c, weight, wa, wb, wc } of tail.pins) {
+        for (let j = 0; j < 2; j++) {
+          const target = body[a + j] * wa + body[b + j] * wb + body[c + j] * wc;
+          pos[i + j] += (target - pos[i + j]) * weight;
+        }
+      }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, tail.positionBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, pos);

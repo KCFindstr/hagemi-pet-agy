@@ -34,10 +34,13 @@ inpainting model ([Carve/LaMa-ONNX](https://huggingface.co/Carve/LaMa-ONNX), Apa
 Leftover white background in gaps around the tail is removed. `docs/poses.webp` is a
 contact sheet of the poses. They carry the same license.
 
-**Festive Winter Outfit (`sidecars/pet/art/winter/`):** contributed via
-[issue #8](https://github.com/KCFindstr/hagemi-pet-agy/issues/8) as an optional winter outfit
-adaptation of the Gemini-chan character (including its `blink/`, `tail/`, `under/`, and `cut/`
-layers), licensed under
+**Festive Winter Outfit (`sidecars/pet/art/winter/`)**
+
+Baizhi-Angelica contributed the winter adaptation of Gemini-chan in
+[PR #9](https://github.com/KCFindstr/hagemi-pet-agy/pull/9) and
+[PR #18](https://github.com/KCFindstr/hagemi-pet-agy/pull/18) following
+[issue #8](https://github.com/KCFindstr/hagemi-pet-agy/issues/8). Gemini500 used OpenAI image generation
+to refine those poses and rebuilt their blink and tail layers. All winter art remains licensed under
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 If you are an original author and object to any of this, please open an issue and it will be changed or removed.
